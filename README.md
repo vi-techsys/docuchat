@@ -813,6 +813,257 @@ Get system statistics (requires admin authentication).
 
 ---
 
+### 8. Admin Routes
+
+All admin routes require authentication and admin role verification. Include the JWT token in the Authorization header.
+
+**Base Admin URL:** `http://localhost:5000/api/v1/admin`
+
+---
+
+#### 8.1 User Management
+
+##### PUT `/api/v1/admin/users/:userId/role`
+Update a user's role.
+
+**Request:**
+- Method: `PUT`
+- URL: `/api/v1/admin/users/:userId/role`
+- Headers:
+  - `Authorization: Bearer <admin-jwt-token>`
+  - `Content-Type: application/json`
+- Body:
+```json
+{
+  "role": "admin"
+}
+```
+
+**Response:**
+```json
+{
+  "success": true,
+  "data": {
+    "userId": "user-uuid",
+    "role": "admin",
+    "message": "User role updated to admin"
+  }
+}
+```
+
+GET /api/v1/admin/users/:userId/permissions
+Get a user's permissions.
+
+Request:
+
+Method: GET
+URL: /api/v1/admin/users/:userId/permissions
+Headers:
+Authorization: Bearer <admin-jwt-token>
+Response (200):
+
+```json
+{
+  "success": true,
+  "data": {
+    "userId": "user-uuid",
+    "permissions": [
+      "read:documents",
+      "write:documents",
+      "read:conversations"
+    ]
+  }
+}
+```
+
+8.2 Cache Management
+GET /api/v1/admin/cache/stats
+Get cache statistics and Redis information.
+
+Request:
+
+Method: GET
+URL: /api/v1/admin/cache/stats
+Headers:
+Authorization: Bearer <admin-jwt-token>
+Response (200):
+
+```json
+{
+  "success": true,
+  "data": {
+    "redisInfo": {
+      "memory": "Redis memory info...",
+      "keyspace": "Redis keyspace info..."
+    },
+    "cacheStats": {
+      "totalKeys": 1250,
+      "documentKeys": 450,
+      "permissionKeys": 200,
+      "otherKeys": 600
+    },
+    "sampleKeys": {
+      "documents": ["docuchat:doc:1", "docuchat:doc:2"],
+      "permissions": ["docuchat:permissions:u1"],
+      "other": ["docuchat:other:1"]
+    }
+  }
+}
+```
+
+DELETE /api/v1/admin/cache/clear
+Clear all application cache.
+
+Request:
+
+Method: DELETE
+URL: /api/v1/admin/cache/clear
+Headers:
+Authorization: Bearer <admin-jwt-token>
+Response (200):
+
+```json
+{
+  "success": true,
+  "data": {
+    "deletedKeys": 1250,
+    "message": "Cache cleared successfully"
+  }
+}
+```
+
+8.3 Queue Management
+GET /api/v1/admin/queue/stats
+Get comprehensive queue statistics and performance metrics.
+
+Request:
+
+Method: GET
+URL: /api/v1/admin/queue/stats
+Headers:
+Authorization: Bearer <admin-jwt-token>
+Response (200):
+
+
+```json
+{
+  "success": true,
+  "data": {
+    "queue": {
+      "waiting": 15,
+      "active": 3,
+      "completed": 1250,
+      "failed": 8,
+      "delayed": 2,
+      "total": 1278
+    },
+    "worker": {
+      "concurrency": 3,
+      "processingCount": 3
+    },
+    "performance": {
+      "avgCompletionTimeMs": 8450,
+      "successRate": "99.36",
+      "totalProcessed": 1258
+    }
+  }
+}
+```
+
+GET /api/v1/admin/jobs
+List all jobs with optional filtering by state.
+
+Request:
+
+Method: GET
+URL: /api/v1/admin/jobs
+Headers:
+Authorization: Bearer <admin-jwt-token>
+Query Parameters (optional):
+state: Job state (waiting, active, completed, failed, delayed, all) - default: waiting
+page: Page number (default: 1)
+limit: Items per page, max 500 (default: 50)
+Response (200):
+```json
+{
+  "success": true,
+  "data": {
+    "jobs": [
+      {
+        "id": "job-uuid-1",
+        "name": "process-document",
+        "data": {
+          "documentId": "doc-uuid",
+          "userId": "user-uuid"
+        },
+        "state": "active",
+        "progress": 75,
+        "attempts": 0,
+        "maxAttempts": 3,
+        "processedOn": "2024-01-01T10:00:00.000Z",
+        "finishedOn": null,
+        "failedReason": null,
+        "delayedUntil": null
+      }
+    ],
+    "pagination": {
+      "total": 15,
+      "page": 1,
+      "limit": 50,
+      "totalPages": 1
+    },
+    "state": "waiting"
+  }
+}
+```
+
+GET /api/v1/admin/jobs/:jobId
+Get detailed information about a specific job.
+
+Request:
+
+Method: GET
+URL: /api/v1/admin/jobs/:jobId
+Headers:
+Authorization: Bearer <admin-jwt-token>
+Response (200):
+```json
+{
+  "success": true,
+  "data": {
+    "id": "job-uuid-1",
+    "name": "process-document",
+    "data": {
+      "documentId": "doc-uuid",
+      "userId": "user-uuid"
+    },
+    "state": "active",
+    "progress": 75,
+    "attempts": 0,
+    "maxAttempts": 3,
+    "processedOn": "2024-01-01T10:00:00.000Z",
+    "finishedOn": null,
+    "failedReason": null,
+    "stacktrace": null,
+    "returningValue": null,
+    "logs": [
+      "Job started",
+      "Processing step 1",
+      "Processing step 2"
+    ],
+    "createdAt": "2024-01-01T09:55:00.000Z",
+    "delayedUntil": null,
+    "retryBackoff": {
+      "type": "exponential",
+      "delay": 2000
+    }
+  }
+}
+```
+
+
+
+
 ### 9. Webhook Routes
 
 #### POST `/api/v1/webhooks`

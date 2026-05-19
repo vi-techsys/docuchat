@@ -161,4 +161,376 @@ router.delete('/cache/clear', requireAdmin, async (req: Request, res: Response) 
   }
 });
 
+// ADD THIS to src/routes/admin.routes.ts before the export statement
+
+// ==================== QUEUE MANAGEMENT ROUTES ====================
+
+// GET /api/v1/admin/queue/stats - Get comprehensive queue statistics
+router.get('/queue/stats', requireAdmin, async (req: Request, res: Response) => {
+  try {
+    const { documentQueue } = await import('../queues/document.queue');
+    
+    const [waiting, active, completed, failed, delayed] = await Promise.all([
+      documentQueue.getWaiting(),
+      documentQueue.getActive(),
+      documentQueue.getCompleted(),
+      documentQueue.getFailed(),
+      documentQueue.getDelayed()
+    ]);
+
+    // Calculate stats
+    const stats = {
+      queue: {
+        waiting: waiting.length,
+        active: active.length,
+        completed: completed.length,
+        failed: failed.length,
+        delayed: delayed.length,
+        total: waiting.length + active.length + completed.length + failed.length + delayed.length
+      },
+      worker: {
+        concurrency: 3,
+        processingCount: active.length
+      },
+      performance: {
+        avgCompletionTimeMs: completed.length > 0 
+          ? Math.round(completed.reduce((sum, job) => {
+              const processingTime = (job.finishedOn || 0) - (job.processedOn || 0);
+              return sum + processingTime;
+            }, 0) / completed.length)
+          : 0,
+        successRate: completed.length + failed.length > 0
+          ? ((completed.length / (completed.length + failed.length)) * 100).toFixed(2)
+          : 0,
+        totalProcessed: completed.length + failed.length
+      }
+    };
+
+    res.json({
+      success: true,
+      data: stats
+    });
+  } catch (error: any) {
+    console.error('Failed to get queue stats:', error);
+    res.status(500).json({
+      success: false,
+      error: {
+        code: 'INTERNAL_ERROR',
+        message: 'Failed to get queue statistics'
+      }
+    });
+  }
+});
+
+// GET /api/v1/admin/jobs - List all jobs with filtering
+router.get('/jobs', requireAdmin, async (req: Request, res: Response) => {
+  try {
+    const { documentQueue } = await import('../queues/document.queue');
+    const state = (req.query.state as string) || 'waiting'; // waiting, active, completed, failed, delayed
+    const limit = Math.min(parseInt(req.query.limit as string) || 50, 500);
+    const skip = (parseInt(req.query.page as string) || 1 - 1) * limit;
+
+    let jobs = [];
+    if (state === 'all') {
+      jobs = await documentQueue.getJobs(['waiting', 'active', 'completed', 'failed', 'delayed']);
+    } else {
+      jobs = await documentQueue.getJobs([state as any]);
+    }
+
+    const paginatedJobs = jobs.slice(skip, skip + limit);
+    
+    const jobsData = await Promise.all(paginatedJobs.map(async (job) => ({
+      id: job.id,
+      name: job.name,
+      data: job.data,
+      state: await job.getState(),
+      progress: job.progress,
+      attempts: job.attemptsMade,
+      maxAttempts: job.opts.attempts,
+      processedOn: job.processedOn,
+      finishedOn: job.finishedOn,
+      failedReason: job.failedReason,
+      returningValue: job.returnvalue,
+      delayedUntil: job.delay ? Date.now() + job.delay : null
+    })));
+
+    res.json({
+      success: true,
+      data: {
+        jobs: jobsData,
+        pagination: {
+          total: jobs.length,
+          page: parseInt(req.query.page as string) || 1,
+          limit,
+          totalPages: Math.ceil(jobs.length / limit)
+        },
+        state
+      }
+    });
+  } catch (error: any) {
+    console.error('Failed to list jobs:', error);
+    res.status(500).json({
+      success: false,
+      error: {
+        code: 'INTERNAL_ERROR',
+        message: 'Failed to list jobs'
+      }
+    });
+  }
+});
+
+// GET /api/v1/admin/jobs/:jobId - Get specific job details
+router.get('/jobs/:jobId', requireAdmin, async (req: Request, res: Response) => {
+  try {
+    const { documentQueue } = await import('../queues/document.queue');
+    const { jobId } = (req as any).sanitizedParams || req.params;
+
+    const job = await documentQueue.getJob(jobId);
+    if (!job) {
+      return res.status(404).json({
+        success: false,
+        error: {
+          code: 'NOT_FOUND',
+          message: 'Job not found'
+        }
+      });
+    }
+
+    const state = await job.getState();
+    const logs = await job.logs(0, -1); // Get all logs
+
+    res.json({
+      success: true,
+      data: {
+        id: job.id,
+        name: job.name,
+        data: job.data,
+        state,
+        progress: job.progress,
+        attempts: job.attemptsMade,
+        maxAttempts: job.opts.attempts,
+        processedOn: job.processedOn,
+        finishedOn: job.finishedOn,
+        failedReason: job.failedReason,
+        stacktrace: job.stacktrace,
+        returningValue: job.returnvalue,
+        logs: logs,
+        createdAt: job.createdAt || new Date(),
+        delayedUntil: job.delay ? Date.now() + job.delay : null,
+        retryBackoff: job.opts.backoff
+      }
+    });
+  } catch (error: any) {
+    console.error('Failed to get job details:', error);
+    res.status(500).json({
+      success: false,
+      error: {
+        code: 'INTERNAL_ERROR',
+        message: 'Failed to get job details'
+      }
+    });
+  }
+});
+
+// DELETE /api/v1/admin/jobs/:jobId - Remove/cancel a job
+router.delete('/jobs/:jobId', requireAdmin, async (req: Request, res: Response) => {
+  try {
+    const { documentQueue } = await import('../queues/document.queue');
+    const { jobId } = (req as any).sanitizedParams || req.params;
+
+    const job = await documentQueue.getJob(jobId);
+    if (!job) {
+      return res.status(404).json({
+        success: false,
+        error: {
+          code: 'NOT_FOUND',
+          message: 'Job not found'
+        }
+      });
+    }
+
+    const state = await job.getState();
+    await job.remove();
+
+    res.json({
+      success: true,
+      data: {
+        jobId,
+        message: `Job ${jobId} (state: ${state}) removed successfully`
+      }
+    });
+  } catch (error: any) {
+    console.error('Failed to remove job:', error);
+    res.status(500).json({
+      success: false,
+      error: {
+        code: 'INTERNAL_ERROR',
+        message: 'Failed to remove job'
+      }
+    });
+  }
+});
+
+// ==================== DEAD-LETTER QUEUE ROUTES ====================
+
+// GET /api/v1/admin/dead-letter - List dead-letter jobs
+router.get('/dead-letter', requireAdmin, async (req: Request, res: Response) => {
+  try {
+    const { deadLetterQueue } = await import('../queues/dead-letter.queue');
+    const limit = Math.min(parseInt(req.query.limit as string) || 50, 500);
+    const skip = (parseInt(req.query.page as string) || 1 - 1) * limit;
+
+    const jobs = await deadLetterQueue.getJobs(['completed', 'failed']);
+    const paginatedJobs = jobs.slice(skip, skip + limit);
+
+    const dlJobs = await Promise.all(paginatedJobs.map(async (job) => ({
+      id: job.id,
+      originalJobData: job.data.originalJobData,
+      error: job.data.error,
+      attemptsMade: job.data.attemptsMade,
+      failedAt: job.data.failedAt,
+      state: await job.getState(),
+      processedOn: job.processedOn,
+      finishedOn: job.finishedOn,
+      failedReason: job.failedReason
+    })));
+
+    res.json({
+      success: true,
+      data: {
+        jobs: dlJobs,
+        pagination: {
+          total: jobs.length,
+          page: parseInt(req.query.page as string) || 1,
+          limit,
+          totalPages: Math.ceil(jobs.length / limit)
+        }
+      }
+    });
+  } catch (error: any) {
+    console.error('Failed to list dead-letter jobs:', error);
+    res.status(500).json({
+      success: false,
+      error: {
+        code: 'INTERNAL_ERROR',
+        message: 'Failed to list dead-letter jobs'
+      }
+    });
+  }
+});
+
+// POST /api/v1/admin/dead-letter/:jobId/retry - Retry a dead-letter job
+router.post('/dead-letter/:jobId/retry', requireAdmin, async (req: Request, res: Response) => {
+  try {
+    const { retryDeadLetterJob } = await import('../queues/dead-letter.queue');
+    const { jobId } = (req as any).sanitizedParams || req.params;
+
+    const success = await retryDeadLetterJob(jobId);
+    
+    if (!success) {
+      return res.status(404).json({
+        success: false,
+        error: {
+          code: 'NOT_FOUND',
+          message: 'Dead-letter job not found'
+        }
+      });
+    }
+
+    res.json({
+      success: true,
+      data: {
+        jobId,
+        message: `Dead-letter job ${jobId} re-queued for processing`
+      }
+    });
+  } catch (error: any) {
+    console.error('Failed to retry dead-letter job:', error);
+    res.status(500).json({
+      success: false,
+      error: {
+        code: 'INTERNAL_ERROR',
+        message: 'Failed to retry dead-letter job'
+      }
+    });
+  }
+});
+
+// DELETE /api/v1/admin/dead-letter/:jobId - Remove dead-letter job
+router.delete('/dead-letter/:jobId', requireAdmin, async (req: Request, res: Response) => {
+  try {
+    const { deadLetterQueue } = await import('../queues/dead-letter.queue');
+    const { jobId } = (req as any).sanitizedParams || req.params;
+
+    const job = await deadLetterQueue.getJob(jobId);
+    if (!job) {
+      return res.status(404).json({
+        success: false,
+        error: {
+          code: 'NOT_FOUND',
+          message: 'Dead-letter job not found'
+        }
+      });
+    }
+
+    await job.remove();
+
+    res.json({
+      success: true,
+      data: {
+        jobId,
+        message: `Dead-letter job ${jobId} removed successfully`
+      }
+    });
+  } catch (error: any) {
+    console.error('Failed to remove dead-letter job:', error);
+    res.status(500).json({
+      success: false,
+      error: {
+        code: 'INTERNAL_ERROR',
+        message: 'Failed to remove dead-letter job'
+      }
+    });
+  }
+});
+
+// GET /api/v1/admin/jobs/:jobId/logs - Get job execution logs (if available)
+router.get('/jobs/:jobId/logs', requireAdmin, async (req: Request, res: Response) => {
+  try {
+    const { documentQueue } = await import('../queues/document.queue');
+    const { jobId } = (req as any).sanitizedParams || req.params;
+
+    const job = await documentQueue.getJob(jobId);
+    if (!job) {
+      return res.status(404).json({
+        success: false,
+        error: {
+          code: 'NOT_FOUND',
+          message: 'Job not found'
+        }
+      });
+    }
+
+    const logs = await job.logs(0, -1);
+
+    res.json({
+      success: true,
+      data: {
+        jobId,
+        logs,
+        count: logs.length
+      }
+    });
+  } catch (error: any) {
+    console.error('Failed to get job logs:', error);
+    res.status(500).json({
+      success: false,
+      error: {
+        code: 'INTERNAL_ERROR',
+        message: 'Failed to get job logs'
+      }
+    });
+  }
+});
+
 export default router;
