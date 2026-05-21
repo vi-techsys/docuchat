@@ -2,7 +2,7 @@
 import { Router } from "express"
 import type { Request, Response } from "express"
 import { authenticate } from "../middleware/auths"
-import { tieredChatLimiter } from "../middleware/rateLimit.middleware"
+import { chatLimiter } from "../middleware/rateLimit.middleware"
 import { 
   createMessage, 
   getMessages, 
@@ -14,7 +14,7 @@ import {
 const router = Router()
 
 // Apply chat rate limiting to all message creation endpoints
-router.post("/:conversationId/messages", authenticate, tieredChatLimiter, async (req: Request, res: Response) => {
+router.post("/:conversationId/messages", authenticate, chatLimiter, async (req: Request, res: Response) => {
   if (!req.user) {
     throw new Error("User not authenticated")
   }

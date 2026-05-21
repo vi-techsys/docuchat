@@ -2,7 +2,7 @@
 import { Router } from "express"
 import type { Request, Response } from "express"
 import { authenticate } from "../middleware/auths"
-import { tieredApiLimiter } from "../middleware/rateLimit.middleware"
+import { uploadLimiter } from "../middleware/rateLimit.middleware"
 import { prisma } from "../lib/prisma"
 import { 
   createConversation, 
@@ -23,7 +23,7 @@ import {
 const router = Router()
 
 // Apply rate limiting to all conversation routes
-router.use(tieredApiLimiter)
+router.use(uploadLimiter)
 
 // POST /api/v1/conversations - Create a new conversation
 router.post("/", authenticate, async (req: Request, res: Response) => {

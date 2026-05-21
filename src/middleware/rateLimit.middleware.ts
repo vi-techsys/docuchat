@@ -1,35 +1,44 @@
-import rateLimit from 'express-rate-limit';
-import { Request } from 'express';
+import { Request, Response, NextFunction } from 'express';
+import { redisConnection } from '../queues/connection';
+import { logger as structuredLogger } from '../lib/structuredLogger';
 
-// User tiers for rate limiting
+/**
+ * Rate Limiter Configuration
+ * Uses Redis for persistent counters with sliding window algorithm
+ * Implements INCR and EXPIRE for efficient tracking
+ */
+
 export type UserTier = 'free' | 'pro' | 'enterprise';
 
-// Rate limit configurations by tier
+// Rate limit configurations by tier and endpoint type
 const TIER_LIMITS = {
-  free: {
-    api: { windowMs: 15 * 60 * 1000, max: 100 },    // 100 requests per 15 minutes
-    upload: { windowMs: 60 * 60 * 1000, max: 5 },   // 5 uploads per hour
-    chat: { windowMs: 60 * 1000, max: 10 },          // 10 chat messages per minute
+  auth: { windowMs: 15 * 60 * 1000, max: 5 },        // 5 attempts per 15 minutes
+  api: {
+    free: { windowMs: 60 * 1000, max: 100 },         // 100 requests per minute
+    pro: { windowMs: 60 * 1000, max: 500 },          // 500 requests per minute
+    enterprise: { windowMs: 60 * 1000, max: 2000 },  // 2000 requests per minute
   },
-  pro: {
-    api: { windowMs: 15 * 60 * 1000, max: 500 },     // 500 requests per 15 minutes
-    upload: { windowMs: 60 * 60 * 1000, max: 50 },  // 50 uploads per hour
-    chat: { windowMs: 60 * 1000, max: 30 },          // 30 chat messages per minute
+  chat: {
+    free: { windowMs: 60 * 60 * 1000, max: 10 },      // 10 per hour
+    pro: { windowMs: 60 * 60 * 1000, max: 100 },      // 100 per hour
+    enterprise: { windowMs: 60 * 60 * 1000, max: 1000 }, // 1000 per hour
   },
-  enterprise: {
-    api: { windowMs: 15 * 60 * 1000, max: 2000 },    // 2000 requests per 15 minutes
-    upload: { windowMs: 60 * 60 * 1000, max: 500 },  // 500 uploads per hour
-    chat: { windowMs: 60 * 1000, max: 100 },         // 100 chat messages per minute
+  upload: {
+    free: { windowMs: 60 * 60 * 1000, max: 5 },
+    pro: { windowMs: 60 * 60 * 1000, max: 50 },
+    enterprise: { windowMs: 60 * 60 * 1000, max: 500 },
   },
 };
 
-// Helper function to get user tier from request
+/**
+ * Get user tier from authenticated request
+ */
 function getUserTier(req: Request): UserTier {
-  // Check if user is authenticated and get their role
   const user = (req as any).user;
   if (!user) return 'free';
-  
-  switch (user.role) {
+
+  // Check user subscription tier
+  switch (user.tier || user.role) {
     case 'enterprise':
       return 'enterprise';
     case 'pro':
@@ -39,163 +48,341 @@ function getUserTier(req: Request): UserTier {
   }
 }
 
-// Generic rate limiter creator
-function createLimiter(options: {
-  windowMs: number;
-  max: number;
-  keyPrefix?: string;
-  keyGenerator?: (req: Request) => string;
-}) {
-  return rateLimit({
-    windowMs: options.windowMs,
-    max: options.max,
-    message: {
-      error: 'Too many requests',
-      message: 'Rate limit exceeded. Please try again later.',
-      retryAfter: Math.ceil(options.windowMs / 1000),
-    },
-    standardHeaders: true, // Return rate limit info in `RateLimit-*` headers
-    legacyHeaders: false, // Disable the `X-RateLimit-*` headers
-    skipFailedRequests: true, // Don't count failed requests against the limit
-    skipSuccessfulRequests: false, // Count successful requests
-    keyGenerator: options.keyGenerator || ((req: Request) => {
-      // Use user ID for authenticated requests, IP for anonymous
-      const user = (req as any).user;
-      return user ? `user:${user.id}` : `ip:${req.ip}`;
-    }),
-    handler: (req, res) => {
-      const tier = getUserTier(req);
-      console.log(`Rate limit exceeded for ${tier} tier: ${req.ip} ${req.method} ${req.path}`);
-      res.status(429).json({
-        error: 'Too many requests',
-        message: 'Rate limit exceeded. Please try again later.',
-        retryAfter: Math.ceil(options.windowMs / 1000),
-        tier,
-      });
-    },
+/**
+ * Get unique key for rate limiting
+ * Uses user ID if authenticated, IP address otherwise
+ */
+function getKeyIdentifier(req: Request): string {
+  const user = (req as any).user;
+  return user ? `user:${user.id}` : `ip:${req.ip}`;
+}
+
+/**
+ * Create a rate limiter for a specific endpoint type
+ * Uses Redis for distributed rate limiting with sliding window
+ */
+export interface RateLimiterConfig {
+  window: number;          // Time window in milliseconds
+  maxRequests: number;     // Max requests per window
+  keyPrefix: string;       // Redis key prefix
+  endpointType?: 'auth' | 'api' | 'chat' | 'upload' | 'webhook';  // For logging
+}
+
+/**
+ * Core rate limiter implementation using Redis
+ * Implements sliding window with INCR and EXPIRE
+ */
+async function checkRateLimit(
+  identifier: string,
+  config: RateLimiterConfig,
+  tier: UserTier = 'free'
+): Promise<{
+  allowed: boolean;
+  current: number;
+  limit: number;
+  remaining: number;
+  resetTime: number;
+  retryAfter?: number;
+}> {
+  const key = `${config.keyPrefix}:${identifier}`;
+  const now = Date.now();
+  const windowSeconds = Math.ceil(config.window / 1000);
+
+  try {
+    // Increment counter
+    const current = await redisConnection.incr(key);
+
+    // Set expiration on first request in window
+    if (current === 1) {
+      await redisConnection.expire(key, windowSeconds);
+    }
+
+    const remaining = Math.max(0, config.maxRequests - current);
+    const resetTime = now + config.window;
+    const allowed = current <= config.maxRequests;
+
+    return {
+      allowed,
+      current,
+      limit: config.maxRequests,
+      remaining,
+      resetTime,
+      retryAfter: allowed ? undefined : windowSeconds,
+    };
+  } catch (error) {
+    structuredLogger.error('Redis rate limit check failed', {
+      error,
+      key,
+      identifier,
+    });
+    // Fail open - allow request if Redis is unavailable
+    return {
+      allowed: true,
+      current: 0,
+      limit: config.maxRequests,
+      remaining: config.maxRequests,
+      resetTime: now + config.window,
+    };
+  }
+}
+
+/**
+ * Log rate limit violations
+ */
+function logRateLimitViolation(
+  req: Request,
+  tier: UserTier,
+  endpointType: string,
+  current: number,
+  limit: number
+): void {
+  const user = (req as any).user;
+  const userId = user?.id || 'anonymous';
+
+  structuredLogger.warn('Rate limit exceeded', {
+    userId,
+    tier,
+    endpoint: req.path,
+    method: req.method,
+    endpointType,
+    requestCount: current,
+    limit,
+    ip: req.ip,
+    userAgent: req.get('user-agent'),
   });
 }
 
-// Auth limiter - very strict, IP-based
-export const authLimiter = createLimiter({
-  windowMs: 15 * 60 * 1000, // 15 minutes
-  max: 10, // 10 requests per 15 minutes
-  keyPrefix: 'auth',
-  keyGenerator: (req: Request) => `ip:${req.ip}`,
-});
+/**
+ * Add rate limit headers to response
+ */
+function addRateLimitHeaders(
+  res: Response,
+  limit: number,
+  remaining: number,
+  resetTime: number,
+  retryAfter?: number
+): void {
+  res.set('X-RateLimit-Limit', limit.toString());
+  res.set('X-RateLimit-Remaining', remaining.toString());
+  res.set('X-RateLimit-Reset', Math.ceil(resetTime / 1000).toString());
 
-// Tier-based API limiters
-export const createApiLimiter = (tier: UserTier) => {
-  const limits = TIER_LIMITS[tier];
-  return createLimiter({
-    ...limits.api,
-    keyPrefix: `api:${tier}`,
-  });
-};
+  if (retryAfter) {
+    res.set('Retry-After', retryAfter.toString());
+  }
+}
 
-// Upload limiters
-export const createUploadLimiter = (tier: UserTier) => {
-  const limits = TIER_LIMITS[tier];
-  return createLimiter({
-    ...limits.upload,
-    keyPrefix: `upload:${tier}`,
-  });
-};
+/**
+ * Create a rate limiter middleware factory
+ * Accepts custom configuration (window, maxRequests, keyPrefix)
+ */
+export function createRateLimiter(config: RateLimiterConfig) {
+  return async (req: Request, res: Response, next: NextFunction) => {
+    const identifier = getKeyIdentifier(req);
+    const tier = getUserTier(req);
 
-// Chat limiters
-export const createChatLimiter = (tier: UserTier) => {
-  const limits = TIER_LIMITS[tier];
-  return createLimiter({
-    ...limits.chat,
-    keyPrefix: `chat:${tier}`,
-  });
-};
+    // Check Redis-backed rate limit
+    const result = await checkRateLimit(identifier, config, tier);
 
-// Dynamic limiter that checks user tier and applies appropriate limits
-export const tieredApiLimiter = (req: Request, res: any, next: any) => {
-  const tier = getUserTier(req);
-  const limiter = createApiLimiter(tier);
-  return limiter(req, res, next);
-};
+    // Add headers to every response
+    addRateLimitHeaders(res, result.limit, result.remaining, result.resetTime, result.retryAfter);
 
-export const tieredUploadLimiter = (req: Request, res: any, next: any) => {
-  const tier = getUserTier(req);
-  const limiter = createUploadLimiter(tier);
-  return limiter(req, res, next);
-};
+    if (!result.allowed) {
+      logRateLimitViolation(req, tier, config.endpointType || 'unknown', result.current, result.limit);
 
-export const tieredChatLimiter = (req: Request, res: any, next: any) => {
-  const tier = getUserTier(req);
-  const limiter = createChatLimiter(tier);
-  return limiter(req, res, next);
-};
-
-// General API limiter (fallback)
-export const apiLimiter = createLimiter({
-  windowMs: 15 * 60 * 1000,
-  max: 1000, // Generous limit for general API
-  keyPrefix: 'api',
-});
-
-// Abuse prevention - fingerprint-based limiter
-export function createFingerprintLimiter() {
-  const fingerprints = new Map<string, { count: number; resetTime: number }>();
-  
-  return (req: Request, res: any, next: any) => {
-    const fingerprint = generateFingerprint(req);
-    const now = Date.now();
-    const windowMs = 5 * 60 * 1000; // 5 minutes
-    const maxRequests = 50; // 50 unique documents per 5 minutes
-    
-    let data = fingerprints.get(fingerprint);
-    
-    if (!data || now > data.resetTime) {
-      data = { count: 0, resetTime: now + windowMs };
-      fingerprints.set(fingerprint, data);
-    }
-    
-    data.count++;
-    
-    if (data.count > maxRequests) {
-      console.log(`Suspicious activity detected: ${fingerprint} accessed ${data.count} resources`);
       return res.status(429).json({
-        error: 'Suspicious activity detected',
-        message: 'Too many unique resources accessed. Please slow down.',
+        error: 'Too many requests',
+        message: `Rate limit exceeded. ${result.remaining} requests remaining.`,
+        retryAfter: result.retryAfter,
+        tier,
       });
     }
-    
-    // Cleanup old entries
-    if (fingerprints.size > 10000) {
-      for (const [key, value] of fingerprints.entries()) {
-        if (now > value.resetTime) {
-          fingerprints.delete(key);
-        }
-      }
-    }
-    
+
     next();
   };
 }
 
-// Generate request fingerprint for abuse detection
-function generateFingerprint(req: Request): string {
-  const parts = [
-    req.ip,
-    req.get('User-Agent') || '',
-    req.get('Accept-Language') || '',
-    req.get('Accept') || '',
-  ];
-  return parts.join('|');
+/**
+ * Auth limiter - strict limits (5/15min, IP-based)
+ */
+export async function authLimiter(req: Request, res: Response, next: NextFunction): Promise<void> {
+  // Auth endpoints are NOT tied to user tier
+  const identifier = `ip:${req.ip}`; // Always IP-based for auth
+  const config: RateLimiterConfig = {
+    window: TIER_LIMITS.auth.windowMs,
+    maxRequests: TIER_LIMITS.auth.max,
+    keyPrefix: 'rate-limit:auth',
+    endpointType: 'auth',
+  };
+
+  try {
+    const result = await checkRateLimit(identifier, config);
+    addRateLimitHeaders(res, result.limit, result.remaining, result.resetTime, result.retryAfter);
+
+    if (!result.allowed) {
+      logRateLimitViolation(req, 'free', 'auth', result.current, result.limit);
+      res.status(429).json({
+        error: 'Too many authentication attempts',
+        message: 'Too many authentication attempts. Please try again later.',
+        retryAfter: result.retryAfter,
+      });
+      return;
+    }
+
+    next();
+  } catch (error) {
+    structuredLogger.error('Auth rate limit middleware error', { error });
+    next(); // Fail open on error
+  }
 }
+
+/**
+ * Tier-based API limiter (100/min base, scales by tier)
+ */
+export async function apiLimiter(req: Request, res: Response, next: NextFunction): Promise<void> {
+  const identifier = getKeyIdentifier(req);
+  const tier = getUserTier(req);
+  const limits = TIER_LIMITS.api[tier];
+
+  const config: RateLimiterConfig = {
+    window: limits.windowMs,
+    maxRequests: limits.max,
+    keyPrefix: 'rate-limit:api',
+    endpointType: 'api',
+  };
+
+  try {
+    const result = await checkRateLimit(identifier, config, tier);
+    addRateLimitHeaders(res, result.limit, result.remaining, result.resetTime, result.retryAfter);
+
+    if (!result.allowed) {
+      logRateLimitViolation(req, tier, 'api', result.current, result.limit);
+      res.status(429).json({
+        error: 'Too many requests',
+        message: `API rate limit exceeded (${tier} tier). ${result.remaining} requests remaining.`,
+        retryAfter: result.retryAfter,
+        tier,
+      });
+      return;
+    }
+
+    next();
+  } catch (error) {
+    structuredLogger.error('API rate limit middleware error', { error });
+    next(); // Fail open on error
+  }
+}
+
+/**
+ * Chat/AI endpoint limiter (10-1000/hour by tier)
+ */
+export async function chatLimiter(req: Request, res: Response, next: NextFunction): Promise<void> {
+  const identifier = getKeyIdentifier(req);
+  const tier = getUserTier(req);
+  const limits = TIER_LIMITS.chat[tier];
+
+  const config: RateLimiterConfig = {
+    window: limits.windowMs,
+    maxRequests: limits.max,
+    keyPrefix: 'rate-limit:chat',
+    endpointType: 'chat',
+  };
+
+  try {
+    const result = await checkRateLimit(identifier, config, tier);
+    addRateLimitHeaders(res, result.limit, result.remaining, result.resetTime, result.retryAfter);
+
+    if (!result.allowed) {
+      logRateLimitViolation(req, tier, 'chat', result.current, result.limit);
+      res.status(429).json({
+        error: 'Chat rate limit exceeded',
+        message: `Chat rate limit exceeded (${tier} tier). ${result.remaining} requests remaining.`,
+        retryAfter: result.retryAfter,
+        tier,
+      });
+      return;
+    }
+
+    next();
+  } catch (error) {
+    structuredLogger.error('Chat rate limit middleware error', { error });
+    next(); // Fail open on error
+  }
+}
+
+/**
+ * Upload limiter (5-500/hour by tier)
+ */
+export async function uploadLimiter(req: Request, res: Response, next: NextFunction): Promise<void> {
+  const identifier = getKeyIdentifier(req);
+  const tier = getUserTier(req);
+  const limits = TIER_LIMITS.upload[tier];
+
+  const config: RateLimiterConfig = {
+    window: limits.windowMs,
+    maxRequests: limits.max,
+    keyPrefix: 'rate-limit:upload',
+    endpointType: 'upload',
+  };
+
+  try {
+    const result = await checkRateLimit(identifier, config, tier);
+    addRateLimitHeaders(res, result.limit, result.remaining, result.resetTime, result.retryAfter);
+
+    if (!result.allowed) {
+      logRateLimitViolation(req, tier, 'upload', result.current, result.limit);
+      res.status(429).json({
+        error: 'Upload rate limit exceeded',
+        message: `Upload rate limit exceeded (${tier} tier). ${result.remaining} uploads remaining.`,
+        retryAfter: result.retryAfter,
+        tier,
+      });
+      return;
+    }
+
+    next();
+  } catch (error) {
+    structuredLogger.error('Upload rate limit middleware error', { error });
+    next(); // Fail open on error
+  }
+}
+
+/**
+ * Webhook rate limiter (lenient, to avoid impacting critical integrations)
+ */
+export async function webhookLimiter(req: Request, res: Response, next: NextFunction): Promise<void> {
+  const identifier = getKeyIdentifier(req);
+
+  const config: RateLimiterConfig = {
+    window: 60 * 1000, // 1 minute
+    maxRequests: 1000, // Very generous for webhooks
+    keyPrefix: 'rate-limit:webhook',
+    endpointType: 'webhook',
+  };
+
+  try {
+    const result = await checkRateLimit(identifier, config);
+    addRateLimitHeaders(res, result.limit, result.remaining, result.resetTime, result.retryAfter);
+    next();
+  } catch (error) {
+    structuredLogger.error('Webhook rate limit middleware error', { error });
+    next(); // Always allow webhooks to prevent breaking integrations
+  }
+}
+
+// Export configuration for external use
+export const rateLimitConfig = {
+  TIER_LIMITS,
+  getUserTier,
+  getKeyIdentifier,
+  createRateLimiter,
+};
 
 export default {
   authLimiter,
-  tieredApiLimiter,
-  tieredUploadLimiter,
-  tieredChatLimiter,
   apiLimiter,
-  createFingerprintLimiter,
-  createApiLimiter,
-  createUploadLimiter,
-  createChatLimiter,
+  chatLimiter,
+  uploadLimiter,
+  webhookLimiter,
+  createRateLimiter,
+  rateLimitConfig,
 };

@@ -13,7 +13,7 @@ export interface ListDocumentsOptions {
 
 export interface PaginatedResult<T> {
   data: T[]
-  meta: {
+  pagination: {
     page: number
     limit: number
     total: number
@@ -84,15 +84,10 @@ export async function listDocuments(options: ListDocumentsOptions = {}): Promise
       skip,
       take: limit,
       orderBy: { [sortBy]: sortOrder },
-      select: {
-        id: true,
-        title: true,
-        status: true,
-        createdAt: true,
-        user: {
+      include: {
+        chunks: {
           select: {
-            id: true,
-            email: true
+            id: true
           }
         }
       }
@@ -100,9 +95,20 @@ export async function listDocuments(options: ListDocumentsOptions = {}): Promise
     prisma.document.count({ where })
   ])
 
+  // Transform documents to match the expected response format
+  const formattedDocuments = documents.map(doc => ({
+    id: doc.id,
+    title: doc.title,
+    filename: doc.fileUrl || '',
+    sizeBytes: doc.fileSize || 0,
+    status: doc.status,
+    chunkCount: doc.chunks.length,
+    createdAt: doc.createdAt
+  }))
+
   return {
-    data: documents,
-    meta: {
+    data: formattedDocuments,
+    pagination: {
       page,
       limit,
       total,

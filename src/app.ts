@@ -17,6 +17,7 @@ import { logger, customLogger } from "./lib/logger"
 import { metricsHandler } from "./lib/metrics"
 import { corsConfig, helmetMiddleware, sanitizeInput } from "./middleware/security.middleware"
 import { mountMCPTransport } from "./mcp/transport"
+import { authLimiter, apiLimiter, chatLimiter, webhookLimiter } from "./middleware/rateLimit.middleware"
 
 // Import event listeners
 import "./events/ingestion.events"
@@ -47,25 +48,49 @@ app.use((req, res, next) => {
   next();
 });
 
-// Health check endpoints (no authentication required)
+// Health check endpoints (no authentication required, no rate limiting)
 app.use("/health", healthRoutes)
 
-// Metrics endpoint
+// Metrics endpoint (no rate limiting)
 app.get("/metrics", metricsHandler)
 
-// API routes
+// Webhook routes (lenient rate limiting, before general API limiter)
+app.use("/api/v1/webhooks", express.raw({ type: 'application/json' }));
+app.use("/api/v1/webhooks", webhookLimiter);
+app.use("/api/v1/webhooks", webhookRoutes)
+
+// Welcome/info routes
 app.use("/api/v1", welcomeRoutes)
-app.use("/api/v1/documents", documentRoutes)
-app.use("/api/v1/rag", ragRoutes)
-app.use("/api/v1/agent", agentRoutes)
+
+// API routes with rate limiting
+
+// Auth routes - strict limits (5/15min)
+app.use("/api/v1/auth", authLimiter);
 app.use("/api/v1/auth", authRoutes)
+
+// General API routes - tier-based limits (100/min base)
+app.use("/api/v1/documents", apiLimiter);
+app.use("/api/v1/documents", documentRoutes)
+
+app.use("/api/v1/rag", apiLimiter);
+app.use("/api/v1/rag", ragRoutes)
+
+// Chat/Agent routes - tier-based limits (10-1000/hour by tier)
+app.use("/api/v1/agent", chatLimiter);
+app.use("/api/v1/agent", agentRoutes)
+
+// User routes
+app.use("/api/v1/users", apiLimiter);
 app.use("/api/v1/users", usersRoutes)
+
+// Admin routes
+app.use("/api/v1/admin", apiLimiter);
 app.use("/api/v1/admin", adminRoutes)
+
+// Conversation and message routes
+app.use("/api/v1/conversations", apiLimiter);
 app.use("/api/v1/conversations", conversationRoutes)
 app.use("/api/v1/conversations", messageRoutes)
-
-app.use("/api/v1/webhooks", express.raw({ type: 'application/json' }));
-app.use("/api/v1/webhooks", webhookRoutes)
 
 // Mount MCP endpoint (must be before error handler)
 mountMCPTransport(app)

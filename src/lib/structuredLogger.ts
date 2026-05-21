@@ -86,6 +86,9 @@ export const logger = winston.createLogger({
   ],
 });
 
+// Backwards-compatible alias for existing imports
+export const structuredLogger = logger;
+
 // Add file transports in production
 if (process.env.NODE_ENV === 'production') {
   logger.add(new winston.transports.File({

@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, afterAll } from '@jest/globals';
+import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { semanticSearch } from '../../src/services/search.service';
 import { assembleContext } from '../../src/services/context.service';
 import { generateRAGResponse } from '../../src/services/rag-generation.service';
@@ -14,73 +14,73 @@ describe('RAG Retrieval Quality', () => {
   let correlationId: string;
 
   beforeAll(async () => {
-    // Create test users
-    testUserId = 'test-user-' + Date.now();
-    otherUserId = 'other-user-' + Date.now();
+    // Create test users first
+    const testUser = await prisma.user.create({
+      data: {
+        email: `test-${Date.now()}@example.com`,
+        name: 'Test User',
+        passwordHash: 'hashed',
+      },
+    });
+    testUserId = testUser.id;
+
+    const otherUser = await prisma.user.create({
+      data: {
+        email: `other-${Date.now()}@example.com`,
+        name: 'Other User',
+        passwordHash: 'hashed',
+      },
+    });
+    otherUserId = otherUser.id;
+
     correlationId = 'test-' + Date.now();
 
     // Create test documents with known content
-    const testDocument = await prisma.$queryRaw`
-      INSERT INTO documents (id, "userId", title, content, status, "createdAt", "updatedAt")
-      VALUES (
-        'test-doc-${Date.now()}', 
-        ${testUserId}, 
-        'Company Policies Handbook',
-        $1,
-        'completed',
-        NOW(),
-        NOW()
-      )
-      RETURNING id
-    ` as any[];
+    const testDocument = await prisma.document.create({
+      data: {
+        userId: testUserId,
+        title: 'Company Policies Handbook',
+        content: 'Test content',
+        status: 'completed',
+      },
+    });
 
-    testDocumentId = testDocument[0].id;
+    testDocumentId = testDocument.id;
 
     // Create test chunks with specific content for testing
     const testChunks = [
       {
-        id: 'chunk-refund-' + Date.now(),
         documentId: testDocumentId,
         index: 0,
         content: 'Our refund policy allows customers to return products within 30 days of purchase. Returns must be in original condition with receipt. Refunds are processed within 5-7 business days. For defective items, we offer full refund including shipping costs.',
         tokenCount: 45,
-        embedding: null // Will be populated by embedding service
       },
       {
-        id: 'chunk-vacation-' + Date.now(),
         documentId: testDocumentId,
         index: 1,
         content: 'Employees are eligible for 15 days of paid vacation per year. Vacation requests must be submitted 2 weeks in advance. Manager approval is required. Unused vacation days can be carried over for 6 months.',
         tokenCount: 42,
-        embedding: null
       },
       {
-        id: 'chunk-sick-' + Date.now(),
         documentId: testDocumentId,
         index: 2,
         content: 'Sick leave policy provides 10 days per year. Employees must notify manager within 2 hours of start time. Doctor note required for absences over 3 days. Sick leave does not carry over to next year.',
         tokenCount: 38,
-        embedding: null
       },
       {
-        id: 'chunk-remote-' + Date.now(),
         documentId: testDocumentId,
         index: 3,
         content: 'Remote work is available for eligible employees. Must have dedicated home office space. Remote work requires manager approval and weekly check-ins. Company provides equipment stipend of $500 per year.',
         tokenCount: 40,
-        embedding: null
       }
     ];
 
-    // Insert test chunks
-    await prisma.$queryRaw`
-      INSERT INTO "Chunk" (id, "documentId", index, content, "tokenCount", "createdAt")
-      VALUES 
-        (${testChunks[0].id}, ${testDocumentId}, ${testChunks[0].index}, ${testChunks[0].content}, ${testChunks[0].tokenCount}, NOW()),
-        (${testChunks[1].id}, ${testDocumentId}, ${testChunks[1].index}, ${testChunks[1].content}, ${testChunks[1].tokenCount}, NOW()),
-        (${testChunks[2].id}, ${testDocumentId}, ${testChunks[2].index}, ${testChunks[2].content}, ${testChunks[2].tokenCount}, NOW()),
-        (${testChunks[3].id}, ${testDocumentId}, ${testChunks[3].index}, ${testChunks[3].content}, ${testChunks[3].tokenCount}, NOW())
-    `;
+    // Insert test chunks using prisma
+    for (const chunk of testChunks) {
+      await prisma.chunk.create({
+        data: chunk,
+      });
+    }
 
     // Create test conversation
     const conversation = await createConversation(testUserId, testDocumentId, 'Retrieval Quality Test');
@@ -89,18 +89,21 @@ describe('RAG Retrieval Quality', () => {
 
   afterAll(async () => {
     // Cleanup test data
-    await prisma.$queryRaw`
-      DELETE FROM messages WHERE "conversationId" = ${testConversationId}
-    `;
-    await prisma.$queryRaw`
-      DELETE FROM "Chunk" WHERE "documentId" = ${testDocumentId}
-    `;
-    await prisma.$queryRaw`
-      DELETE FROM documents WHERE id = ${testDocumentId}
-    `;
-    await prisma.$queryRaw`
-      DELETE FROM conversations WHERE id = ${testConversationId}
-    `;
+    await prisma.message.deleteMany({
+      where: { conversationId: testConversationId },
+    });
+    await prisma.chunk.deleteMany({
+      where: { documentId: testDocumentId },
+    });
+    await prisma.document.deleteMany({
+      where: { id: testDocumentId },
+    });
+    await prisma.conversation.deleteMany({
+      where: { id: testConversationId },
+    });
+    await prisma.user.deleteMany({
+      where: { id: { in: [testUserId, otherUserId] } },
+    });
   });
 
   describe('Semantic Search Quality', () => {

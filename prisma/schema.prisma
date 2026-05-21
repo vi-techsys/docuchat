@@ -19,6 +19,8 @@ model User {
   id           String   @id @default(uuid())
   email        String   @unique
   passwordHash String
+  name         String
+  avatar       String?  // User's avatar URL
   role         String   @default("user")
   tier         String   @default("free") // "free", "pro", "enterprise"
   isActive     Boolean  @default(true)

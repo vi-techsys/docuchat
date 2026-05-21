@@ -16,28 +16,41 @@ router.use(noCache())
 
 router.post("/register", async (req: Request, res: Response) => {
   try {
-    const { email, password } = req.body
-    
-    if (!email || !password) {
+    const { name, email, password } = req.body
+
+    if (!email || !password || !name) {
       return res.status(400).json({
         success: false,
-        error: "Email and password are required"
+        error: {
+          code: "VALIDATION_ERROR",
+          message: "Name, email, and password are required"
+        }
       })
     }
 
-    const user = await register(email, password)
-    
+    const user = await register(email, password, name)
+
     res.status(201).json({
       success: true,
+      message: "Account created successfully",
       data: {
         id: user.id,
-        email: user.email
+        name: user.name,
+        email: user.email,
+        role: user.role,
+        tier: user.tier,
+        createdAt: user.createdAt
       }
     })
   } catch (error) {
+    // Ensure error payload is always structured
+    const message = error instanceof Error ? error.message : "Registration failed"
     res.status(400).json({
       success: false,
-      error: error instanceof Error ? error.message : "Registration failed"
+      error: {
+        code: "REGISTRATION_FAILED",
+        message
+      }
     })
   }
 })
@@ -60,6 +73,7 @@ router.post("/login", async (req: Request, res: Response) => {
     
     res.json({
       success: true,
+      message: "Login successful",
       data: tokens
     })
   } catch (error) {
@@ -79,14 +93,21 @@ router.post("/logout", authenticate, async (req: Request, res: Response) => {
       })
     }
 
-    const token = req.headers.authorization?.split(" ")[1]
-    await logout(req.user.sub, token!)
+    const { refreshToken, logoutAll = false } = req.body
+
+    if (!refreshToken) {
+      return res.status(400).json({
+        success: false,
+        error: "Refresh token is required"
+      })
+    }
+
+    await logout(req.user.sub, refreshToken, logoutAll)
     
     res.json({
       success: true,
-      data: {
-        message: "Logged out successfully"
-      }
+      message: "Logged out successfully",
+      data: null
     })
   } catch (error) {
     res.status(400).json({
@@ -114,6 +135,7 @@ router.post("/refresh", async (req: Request, res: Response) => {
     
     res.json({
       success: true,
+      message: "Token refreshed successfully",
       data: tokens
     })
   } catch (error) {

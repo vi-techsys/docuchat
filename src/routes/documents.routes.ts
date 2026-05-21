@@ -4,12 +4,14 @@ import type { Request, Response } from "express"
 import { authenticate } from "../middleware/auths"
 import multer from "multer"
 import { createDocument, listDocuments, getDocument, updateDocument, deleteDocument } from "../services/document.services"
+import { chatWithDocument } from "../services/chat.service"
 import { createDocumentSchema, updateDocumentSchema, listDocumentsSchema, documentIdSchema } from "../validators/document.validators"
 import { queueDocumentForProcessing } from "../queues/document.queue"
 import { privateCache, invalidateCache } from "../middleware/cache.middleware"
-import { tieredUploadLimiter } from "../middleware/rateLimit.middleware"
+import { uploadLimiter, chatLimiter } from "../middleware/rateLimit.middleware"
 import { prisma } from "../lib/prisma"
 import { customLogger } from "../lib/logger"
+import { success } from "zod"
 
 const router = Router()
 
@@ -38,7 +40,7 @@ const upload = multer({
 })
 
 // POST /api/v1/documents - Create a new document (file upload or direct text)
-router.post("/", authenticate, tieredUploadLimiter, upload.single('file'), async (req: Request, res: Response) => {
+router.post("/", authenticate, uploadLimiter, upload.single('file'), async (req: Request, res: Response) => {
   if (!req.user) {
     throw new Error("User not authenticated")
   }
@@ -129,13 +131,17 @@ router.post("/", authenticate, tieredUploadLimiter, upload.single('file'), async
 
       return res.status(202).json({
         success: true,
+        message: 'Document queued for processing. Check job status using jobId.',
         data: {
           documentId: document.id,
-          jobId: job.id,
           title,
+          filename: filename,
+          mimeType: mimeType,
+          sizeBytes: fileSize,
           status: 'queued',
-          message: 'Document queued for processing. Check job status using jobId.'
-        }
+          createdAt: document.createdAt
+        },
+        jobId: job.id
       })
     } catch (queueError) {
       // If queueing fails, mark document as failed
@@ -202,10 +208,13 @@ router.get("/", authenticate, privateCache(300), async (req: Request, res: Respo
       userId: req.user.sub
     })
 
-    res.json({
+    res.status(200).json({
       success: true,
-      data: result.data,
-      meta: result.meta
+      message: "Documents retrieved successfully",
+      data: {
+        documents: result.data,
+        pagination: result.pagination
+      }
     })
   } catch (error: any) {
     if (error.name === 'ZodError') {
@@ -235,15 +244,16 @@ router.get("/:id", authenticate, privateCache(600), async (req: Request, res: Re
     if (!doc) {
       return res.status(404).json({
         success: false,
+        message: "Document not found",
         error: {
-          code: "NOT_FOUND",
-          message: "Document not found"
+          code: "NOT_FOUND"
         }
       })
     }
 
-    res.json({
+    res.status(200).json({
       success: true,
+      message: "Document retrieved successfully",
       data: doc
     })
   } catch (error: any) {
@@ -261,18 +271,19 @@ router.get("/:id", authenticate, privateCache(600), async (req: Request, res: Re
   }
 })
 
-// PUT /api/v1/documents/:id - Update a document
-router.put("/:id", authenticate, invalidateCache(['doc:*', 'doc:list:*']), async (req: Request, res: Response) => {
+// PUT /api/v1/documents/:id - Update a document (file upload or direct text, queues for processing)
+router.put("/:id", authenticate, uploadLimiter, upload.single('file'), invalidateCache(['doc:*', 'doc:list:*']), async (req: Request, res: Response) => {
   if (!req.user) {
     throw new Error("User not authenticated")
   }
 
+  const userId = req.user.sub
+
   try {
     const { id } = documentIdSchema.parse((req as any).sanitizedParams || req.params)
-    const validatedData = updateDocumentSchema.parse(req.body)
     
-    // Get the current document to check if content is being updated
-    const currentDoc = await getDocument(id, req.user.sub)
+    // Get the current document to ensure it exists and user has access
+    const currentDoc = await getDocument(id, userId)
     if (!currentDoc) {
       return res.status(404).json({
         success: false,
@@ -283,127 +294,148 @@ router.put("/:id", authenticate, invalidateCache(['doc:*', 'doc:list:*']), async
       })
     }
 
-    let updateData = { ...validatedData }
-    
-    // If content is being updated, we need to re-process the document
-    if (validatedData.content) {
-      // Clean the content to prevent encoding issues
-      const cleanedContent = validatedData.content
-        .replace(/\x00/g, '')
-        .replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g, '')
-      
-      updateData.content = cleanedContent
-      updateData.status = 'processing' // Reset status for re-processing
+    let title: string | undefined
+    let content: string | undefined
+    let filename: string | undefined
+    let mimeType: string | undefined
+    let fileSize: number | undefined
+    let hasContentUpdate = false
 
-      // First update the document with new content and status
-      const updatedDoc = await updateDocument(id, req.user.sub, {
-        content: cleanedContent,
-        status: 'processing'
+    // Check if this is a file upload or direct text content update
+    if (req.file) {
+      // File upload case
+      const file = req.file
+      title = req.body.title || file.originalname
+      
+      // For binary files (PDFs, Word docs), keep buffer as-is for text extraction
+      // For text files, convert to string with proper encoding handling
+      if (file.mimetype === 'text/plain' || file.mimetype === 'text/markdown') {
+        content = file.buffer.toString('utf-8')
+        // Remove null bytes and other problematic characters
+        content = content.replace(/\x00/g, '').replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g, '')
+      } else {
+        // For binary files, store as base64 for now, will be processed by extractText
+        content = file.buffer.toString('base64')
+      }
+      
+      filename = file.originalname
+      mimeType = file.mimetype
+      fileSize = file.size
+      hasContentUpdate = true
+
+      customLogger.info(`File update initiated`, {
+        userId,
+        documentId: id,
+        filename,
+        mimeType,
+        fileSize
+      })
+    } else if (req.body.content) {
+      // Direct text content update case
+      content = req.body.content
+      hasContentUpdate = true
+
+      customLogger.info(`Direct text update initiated`, {
+        userId,
+        documentId: id,
+        contentLength: (content as string).length
+      })
+    }
+
+    // Build update data for metadata-only updates
+    const metadataUpdate: any = {}
+    if (title !== undefined) metadataUpdate.title = title
+
+    // If no content update, just update metadata
+    if (!hasContentUpdate) {
+      if (Object.keys(metadataUpdate).length === 0) {
+        return res.status(400).json({
+          success: false,
+          error: {
+            code: 'MISSING_DATA',
+            message: 'No content or title provided for update'
+          }
+        })
+      }
+
+      const updatedDoc = await updateDocument(id, userId, metadataUpdate)
+
+      customLogger.info(`Document metadata updated`, {
+        userId,
+        documentId: id,
+        updatedFields: Object.keys(metadataUpdate)
       })
 
-      try {
-        // Re-chunk the updated content
-        const chunks = chunkDocument(cleanedContent, {
-          maxTokens: 500,
-          overlapTokens: 50,
-          minChunkTokens: 10,
-        })
-
-        // Delete existing chunks and embeddings
-        await prisma.chunk.deleteMany({
-          where: { documentId: id }
-        })
-
-        // Create new chunks
-        const chunkRecords = await prisma.$transaction(
-          chunks.map((chunk, index) =>
-            prisma.chunk.create({
-              data: {
-                documentId: id,
-                index: chunk.index,
-                content: chunk.text,
-                tokenCount: chunk.tokenEstimate
-              }
-            })
-          )
-        )
-
-        // Generate new embeddings
-        const embeddingResult = await generateAndStoreEmbeddings(
-          chunkRecords.map(chunk => ({
-            id: chunk.id,
-            content: chunk.content
-          })),
-          req.user.sub,
-          id
-        )
-
-        // Update document status to completed
-        await prisma.document.update({
-          where: { id, userId: req.user.sub },
-          data: {
-            status: 'completed',
-            processedAt: new Date()
-          }
-        })
-
-        // Log the content update
-        await prisma.usageLog.create({
-          data: {
-            userId: req.user.sub,
-            action: 'document_content_updated',
-            resourceType: 'document',
-            resourceId: id,
-            metadata: JSON.stringify({
-              chunkCount: chunkRecords.length,
-              totalTokens: embeddingResult.tokensUsed,
-            }),
-            cost: embeddingResult.cost > 0 ? embeddingResult.cost : null,
-          },
-        })
-
-      } catch (processingError) {
-        // Mark document as failed if re-processing fails
-        await prisma.document.update({
-          where: { id, userId: req.user.sub },
-          data: {
-            status: 'failed',
-            error: processingError instanceof Error ? processingError.message : 'Unknown processing error'
-          }
-        })
-        throw processingError
-      }
+      return res.json({
+        success: true,
+        data: updatedDoc
+      })
     }
 
-    // Update other fields (title, status) if provided
-    if (validatedData.title || (validatedData.status && !validatedData.content)) {
-      const finalDoc = await updateDocument(id, req.user.sub, updateData)
-      
-      // Log title-only updates
-      if (validatedData.title && !validatedData.content) {
-        await prisma.usageLog.create({
-          data: {
-            userId: req.user.sub,
-            action: 'document_title_updated',
-            resourceType: 'document',
-            resourceId: id,
-            metadata: JSON.stringify({
-              oldTitle: currentDoc.title,
-              newTitle: validatedData.title
-            })
-          },
-        })
-      }
+    // If content is being updated, build full update data and queue for re-processing
+    const updateData: any = {
+      content,
+      status: 'queued'
+    }
+    
+    if (title !== undefined) updateData.title = title
+    if (filename) updateData.fileUrl = filename
+    if (mimeType) updateData.mimeType = mimeType
+    if (fileSize) updateData.fileSize = fileSize
+
+    const updatedDoc = await updateDocument(id, userId, updateData)
+
+    // Queue document for asynchronous re-processing
+    try {
+      const job = await queueDocumentForProcessing(id, userId)
+
+      customLogger.info(`Document queued for re-processing`, {
+        documentId: id,
+        jobId: job.id,
+        userId
+      })
+
+      return res.status(202).json({
+        success: true,
+        data: {
+          documentId: id,
+          jobId: job.id,
+          title: updatedDoc.title,
+          status: 'queued',
+          message: 'Document queued for re-processing. Check job status using jobId.'
+        }
+      })
+    } catch (queueError) {
+      // If queueing fails, mark document as failed
+      await prisma.document.update({
+        where: { id, userId },
+        data: {
+          status: 'failed',
+          error: queueError instanceof Error ? queueError.message : 'Failed to queue document'
+        }
+      })
+
+      customLogger.error(`Failed to queue document for re-processing`, {
+        documentId: id,
+        error: queueError instanceof Error ? queueError.message : 'Unknown error'
+      })
+
+      return res.status(500).json({
+        success: false,
+        error: {
+          code: 'QUEUE_ERROR',
+          message: 'Failed to queue document for re-processing',
+          details: queueError instanceof Error ? queueError.message : 'Unknown error'
+        }
+      })
     }
 
-    // Get the final updated document
-    const finalDoc = await getDocument(id, req.user.sub)
-
-    res.json({
-      success: true,
-      data: finalDoc
-    })
   } catch (error: any) {
+    customLogger.error(`Document update failed: ${error instanceof Error ? error.message : 'Unknown error'}`, {
+      documentId: req.params.id,
+      stack: error instanceof Error ? error.stack : 'No stack trace'
+    })
+
     if (error.name === 'ZodError') {
       return res.status(400).json({
         success: false,
@@ -414,7 +446,15 @@ router.put("/:id", authenticate, invalidateCache(['doc:*', 'doc:list:*']), async
         }
       })
     }
-    throw error
+
+    return res.status(500).json({
+      success: false,
+      error: {
+        code: 'UPDATE_FAILED',
+        message: 'Failed to update document',
+        details: error instanceof Error ? error.message : 'Unknown error'
+      }
+    })
   }
 })
 
@@ -436,9 +476,9 @@ router.delete("/:id", authenticate, invalidateCache(['doc:*', 'doc:list:*']), as
     if (error.name === 'ZodError') {
       return res.status(400).json({
         success: false,
+        message: "Invalid document ID",
         error: {
           code: "VALIDATION_ERROR",
-          message: "Invalid document ID",
           details: error.errors
         }
       })
@@ -447,8 +487,8 @@ router.delete("/:id", authenticate, invalidateCache(['doc:*', 'doc:list:*']), as
   }
 })
 
-// GET /api/v1/documents/:id/processing-status - Get document processing status and progress
-router.get("/:id/processing-status", authenticate, async (req: Request, res: Response) => {
+// GET /api/v1/documents/:id/status - Get document processing status and progress
+router.get("/:id/status", authenticate, async (req: Request, res: Response) => {
   if (!req.user) {
     throw new Error("User not authenticated")
   }
@@ -460,9 +500,9 @@ router.get("/:id/processing-status", authenticate, async (req: Request, res: Res
     if (!doc) {
       return res.status(404).json({
         success: false,
+        message: "Document not found",
         error: {
-          code: "NOT_FOUND",
-          message: "Document not found"
+          code: "NOT_FOUND"
         }
       })
     }
@@ -489,6 +529,7 @@ router.get("/:id/processing-status", authenticate, async (req: Request, res: Res
 
     res.json({
       success: true,
+      message: "Status retrieved",
       data: {
         documentId: doc.id,
         status: doc.status,
@@ -507,6 +548,95 @@ router.get("/:id/processing-status", authenticate, async (req: Request, res: Res
       })
     }
     throw error
+  }
+})
+
+// POST /api/v1/documents/:id/chat - Chat with a document using RAG
+router.post("/:id/chat", authenticate, chatLimiter, async (req: Request, res: Response) => {
+  if (!req.user) {
+    throw new Error("User not authenticated")
+  }
+
+  try {
+    const { id: documentId } = documentIdSchema.parse(req.params)
+    const { question, conversationId } = req.body
+
+    // Validate request body
+    if (!question || typeof question !== 'string' || question.trim().length === 0) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid request",
+        error: {
+          code: "MISSING_QUESTION",
+          details: "Question is required and must be a non-empty string"
+        }
+      })
+    }
+
+    const response = await chatWithDocument({
+      question: question.trim(),
+      conversationId,
+      documentId,
+      userId: req.user.sub,
+      correlationId: req.get('x-correlation-id') || `${documentId}-${Date.now()}`
+    })
+
+    res.status(200).json({
+      success: true,
+      message: "Question answered successfully",
+      data: {
+        messageId: response.messageId,
+        question: response.question,
+        answer: response.answer,
+        sources: response.sources.map(source => ({
+          chunkId: source.chunkId,
+          content: source.content,
+          score: source.score
+        })),
+        confidence: response.confidence,
+        usage: response.usage,
+        conversationId: response.conversationId
+      }
+    })
+  } catch (error: any) {
+    customLogger.error(`Chat endpoint failed`, {
+      documentId: req.params.id,
+      error: error instanceof Error ? error.message : 'Unknown error'
+    })
+
+    if (error.message === 'Document not found or not ready for querying') {
+      return res.status(404).json({
+        success: false,
+        message: "Document not found or not ready for querying"
+      })
+    }
+
+    if (error.message.includes('Conversation not found')) {
+      return res.status(404).json({
+        success: false,
+        message: "Conversation not found"
+      })
+    }
+
+    if (error.name === 'ZodError') {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid request",
+        error: {
+          code: "VALIDATION_ERROR",
+          details: error.errors
+        }
+      })
+    }
+
+    res.status(500).json({
+      success: false,
+      message: "Failed to process chat request",
+      error: {
+        code: "CHAT_FAILED",
+        details: error instanceof Error ? error.message : 'Unknown error'
+      }
+    })
   }
 })
 
