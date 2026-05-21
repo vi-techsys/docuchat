@@ -45,7 +45,7 @@ export async function chatWithDocument(request: ChatRequest): Promise<ChatRespon
         id: documentId,
         userId,
         deletedAt: null,
-        status: 'completed' // READY status in the DB is likely 'completed'
+        status: 'completed' 
       }
     })
 

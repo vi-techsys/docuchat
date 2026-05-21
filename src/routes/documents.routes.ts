@@ -5,6 +5,7 @@ import { authenticate } from "../middleware/auths"
 import multer from "multer"
 import { createDocument, listDocuments, getDocument, updateDocument, deleteDocument } from "../services/document.services"
 import { chatWithDocument } from "../services/chat.service"
+import { getDocumentChatHistory } from "../services/message.services"
 import { createDocumentSchema, updateDocumentSchema, listDocumentsSchema, documentIdSchema } from "../validators/document.validators"
 import { queueDocumentForProcessing } from "../queues/document.queue"
 import { privateCache, invalidateCache } from "../middleware/cache.middleware"
@@ -634,6 +635,69 @@ router.post("/:id/chat", authenticate, chatLimiter, async (req: Request, res: Re
       message: "Failed to process chat request",
       error: {
         code: "CHAT_FAILED",
+        details: error instanceof Error ? error.message : 'Unknown error'
+      }
+    })
+  }
+})
+
+// GET /api/v1/documents/:id/chat/history - Get conversation history for a document
+router.get("/:id/chat/history", authenticate, async (req: Request, res: Response) => {
+  if (!req.user) {
+    throw new Error("User not authenticated")
+  }
+
+  try {
+    const { id: documentId } = documentIdSchema.parse(req.params)
+    const limit = parseInt(req.query.limit as string) || 20
+    const cursor = req.query.cursor as string | undefined
+
+    // Validate limit
+    if (limit < 1 || limit > 100) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid limit",
+        error: {
+          code: "VALIDATION_ERROR",
+          details: "Limit must be between 1 and 100"
+        }
+      })
+    }
+
+    const history = await getDocumentChatHistory(documentId, req.user.sub, limit, cursor)
+
+    res.status(200).json({
+      status: 200,
+      message: "Chat history retrieved",
+      data: {
+        messages: history.messages,
+        pagination: history.pagination
+      }
+    })
+  } catch (error: any) {
+    if (error.message === 'Document not found or access denied') {
+      return res.status(404).json({
+        status: 404,
+        message: "Document not found"
+      })
+    }
+
+    if (error.name === 'ZodError') {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid request",
+        error: {
+          code: "VALIDATION_ERROR",
+          details: error.errors
+        }
+      })
+    }
+
+    res.status(500).json({
+      success: false,
+      message: "Failed to retrieve chat history",
+      error: {
+        code: "HISTORY_RETRIEVAL_FAILED",
         details: error instanceof Error ? error.message : 'Unknown error'
       }
     })

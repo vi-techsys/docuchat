@@ -72,3 +72,86 @@ export async function softDeleteMessage(messageId: string, conversationId: strin
     data: { deletedAt: new Date() }
   })
 }
+
+export interface ChatHistoryResponse {
+  messages: Array<{
+    id: string
+    role: string
+    content: string
+    sources?: Array<{
+      chunkId: string
+      score: number
+    }>
+    confidence?: string
+    createdAt: Date
+  }>
+  pagination: {
+    hasMore: boolean
+    nextCursor: string | null
+  }
+}
+
+export async function getDocumentChatHistory(
+  documentId: string,
+  userId: string,
+  limit: number = 20,
+  cursor?: string
+): Promise<ChatHistoryResponse> {
+  // Verify document exists and belongs to user
+  const document = await prisma.document.findFirst({
+    where: { id: documentId, userId, deletedAt: null }
+  })
+  
+  if (!document) {
+    throw new Error("Document not found or access denied")
+  }
+  
+  // Build query with cursor-based pagination
+  const whereClause: any = {
+    conversation: {
+      documentId,
+      userId,
+      deletedAt: null
+    },
+    deletedAt: null
+  }
+  
+  // If cursor is provided, filter messages created before the cursor message
+  if (cursor) {
+    const cursorMessage = await prisma.message.findUnique({
+      where: { id: cursor },
+      select: { createdAt: true }
+    })
+    
+    if (cursorMessage) {
+      whereClause.createdAt = { lt: cursorMessage.createdAt }
+    }
+  }
+  
+  // Get messages with pagination
+  const messages = await prisma.message.findMany({
+    where: whereClause,
+    orderBy: { createdAt: 'asc' },
+    take: limit,
+    select: {
+      id: true,
+      role: true,
+      content: true,
+      sources: true,
+      confidence: true,
+      createdAt: true
+    }
+  })
+  
+  // Determine if there are more messages
+  const hasMore = messages.length === limit
+  const nextCursor = hasMore ? messages[messages.length - 1].id : null
+  
+  return {
+    messages,
+    pagination: {
+      hasMore,
+      nextCursor
+    }
+  }
+}

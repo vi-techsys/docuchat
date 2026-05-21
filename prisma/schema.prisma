@@ -181,6 +181,8 @@ model Message {
   tokenCount    Int?     // Number of tokens in the message
   model         String?  // AI model used for assistant messages
   temperature   Float?   // Temperature setting for AI responses
+  sources       Json?    // Source chunks with scores for assistant messages
+  confidence    String?  // Confidence level: " high\, \medium\, \low\
   createdAt     DateTime @default(now())
   updatedAt     DateTime @updatedAt
   deletedAt     DateTime?
