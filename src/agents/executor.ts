@@ -1,8 +1,9 @@
-import { TOOL_REGISTRY, getToolSchemas } from './tools/registry';
+import { TOOL_REGISTRY, getToolSchemas, isMCPTool, getMCPTool } from './tools/registry';
 import { openaiWithBreaker } from '../lib/http/openai.breaker';
 import { customLogger } from '../lib/logger';
 import { appEvents } from '../lib/events';
 import { AGENT_SYSTEM_PROMPT } from '../config/prompts';
+import { callExternalTool } from '../mcp/client.js';
 
 interface AgentConfig {
   maxIterations: number;
@@ -58,7 +59,7 @@ export async function runAgent(options: {
     { role: 'user', content: question },
   ];
 
-  const toolSchemas = getToolSchemas();
+  const toolSchemas = getToolSchemas(true);
 
   customLogger.info('Agent started', {
     correlationId, 

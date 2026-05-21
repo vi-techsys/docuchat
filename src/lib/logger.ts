@@ -14,8 +14,21 @@ export const logger = morgan(logFormat, {
   stream: logStream
 })
 
+type LogMeta = Record<string, unknown> | undefined
+
+function formatMeta(meta: LogMeta) {
+  if (!meta || Object.keys(meta).length === 0) {
+    return ''
+  }
+  try {
+    return ` ${JSON.stringify(meta)}`
+  } catch {
+    return ''
+  }
+}
+
 export const customLogger = {
-  info: (message: string) => console.log(`[INFO] ${message}`),
-  error: (message: string) => console.error(`[ERROR] ${message}`),
-  warn: (message: string) => console.warn(`[WARN] ${message}`)
+  info: (message: string, meta?: LogMeta) => console.log(`[INFO] ${message}${formatMeta(meta)}`),
+  error: (message: string, meta?: LogMeta) => console.error(`[ERROR] ${message}${formatMeta(meta)}`),
+  warn: (message: string, meta?: LogMeta) => console.warn(`[WARN] ${message}${formatMeta(meta)}`)
 }

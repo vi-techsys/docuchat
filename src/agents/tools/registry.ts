@@ -2,6 +2,7 @@ import { ToolDefinition } from './index';
 import { searchDocumentsTool } from './searchDocuments';
 import { finalAnswerTool } from './finalAnswer';
 import { z } from 'zod';
+import { MCPTool } from '../../mcp/client.js';
 
 // Add more tools here as you build them
 export const TOOL_REGISTRY: Record<string, ToolDefinition> = {
@@ -11,9 +12,12 @@ export const TOOL_REGISTRY: Record<string, ToolDefinition> = {
   final_answer: finalAnswerTool,
 };
 
+// Store MCP tools separately
+export const MCP_TOOLS: MCPTool[] = [];
+
 // Convert to OpenAI function calling format
-export function getToolSchemas() {
-  return Object.values(TOOL_REGISTRY)
+export function getToolSchemas(includeMCPTools: boolean = false) {
+  const nativeTools = Object.values(TOOL_REGISTRY)
     .filter(t => t.name !== 'final_answer')  // final_answer handled separately
     .map(tool => ({
       type: 'function' as const,
@@ -23,6 +27,32 @@ export function getToolSchemas() {
         parameters: zodToJsonSchema(tool.parameters),
       },
     }));
+
+  if (includeMCPTools && MCP_TOOLS.length > 0) {
+    return [...nativeTools, ...MCP_TOOLS];
+  }
+
+  return nativeTools;
+}
+
+// Add MCP tools to the registry
+export function addMCPTools(tools: MCPTool[]): void {
+  MCP_TOOLS.push(...tools);
+}
+
+// Clear all MCP tools
+export function clearMCPTools(): void {
+  MCP_TOOLS.length = 0;
+}
+
+// Check if a tool name is an MCP tool
+export function isMCPTool(toolName: string): boolean {
+  return toolName.startsWith('mcp_');
+}
+
+// Get MCP tool by name
+export function getMCPTool(toolName: string): MCPTool | undefined {
+  return MCP_TOOLS.find(t => t.function.name === toolName);
 }
 
 // Convert Zod schema to OpenAI JSON Schema format

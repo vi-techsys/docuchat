@@ -3,6 +3,7 @@ import cors from "cors"
 import dotenv from "dotenv"
 import documentRoutes from "./routes/documents.routes"
 import authRoutes from "./routes/auth.routes"
+import usersRoutes from "./routes/users.routes"
 import conversationRoutes from "./routes/conversations.routes"
 import messageRoutes from "./routes/messages.routes"
 import webhookRoutes from "./routes/webhooks.routes"
@@ -15,6 +16,7 @@ import { errorHandler } from "./middleware/errorHandler"
 import { logger, customLogger } from "./lib/logger"
 import { metricsHandler } from "./lib/metrics"
 import { corsConfig, helmetMiddleware, sanitizeInput } from "./middleware/security.middleware"
+import { mountMCPTransport } from "./mcp/transport"
 
 // Import event listeners
 import "./events/ingestion.events"
@@ -57,12 +59,16 @@ app.use("/api/v1/documents", documentRoutes)
 app.use("/api/v1/rag", ragRoutes)
 app.use("/api/v1/agent", agentRoutes)
 app.use("/api/v1/auth", authRoutes)
+app.use("/api/v1/users", usersRoutes)
 app.use("/api/v1/admin", adminRoutes)
 app.use("/api/v1/conversations", conversationRoutes)
 app.use("/api/v1/conversations", messageRoutes)
 
 app.use("/api/v1/webhooks", express.raw({ type: 'application/json' }));
 app.use("/api/v1/webhooks", webhookRoutes)
+
+// Mount MCP endpoint (must be before error handler)
+mountMCPTransport(app)
 
 app.use(errorHandler)
 
