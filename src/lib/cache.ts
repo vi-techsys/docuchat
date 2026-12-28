@@ -23,12 +23,12 @@ export const cacheRedis = new IORedis(
     maxRetriesPerRequest: 1,
     enableReadyCheck: false,
     lazyConnect: true,
-    connectTimeout: 5000,
-    commandTimeout: 5000,
+    connectTimeout: 10000,
     keyPrefix: 'docuchat:',
+    tls: process.env.REDIS_URL?.includes('upstash.io') ? {} : undefined,
     retryStrategy: (times) => {
       if (times > 3) return null;
-      return Math.min(times * 200, 2000);
+      return Math.min(times * 500, 3000);
     },
   }
 );

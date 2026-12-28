@@ -9,6 +9,7 @@ export const redisConnection = new IORedis(
     enableReadyCheck: false,
     lazyConnect: true,
     connectTimeout: 10000,
+    tls: process.env.REDIS_URL?.includes('upstash.io') ? {} : undefined,
     retryStrategy: (times) => {
       if (times > 5) return null;
       return Math.min(times * 500, 5000);
