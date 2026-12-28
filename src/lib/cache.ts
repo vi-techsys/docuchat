@@ -16,15 +16,16 @@ export const CACHE_TTL = {
 
 // Create separate Redis connection for caching
 
-export const cacheRedis = new IORedis({
-  host: process.env.REDIS_HOST || 'localhost',
-  port: parseInt(process.env.REDIS_PORT || '6379'),
-  password: process.env.REDIS_PASSWORD,
-  maxRetriesPerRequest: null,
-  enableReadyCheck: false,
-  lazyConnect: true,
-  keyPrefix: 'docuchat:', // Global key prefix
-});
+export const cacheRedis = new IORedis(
+  process.env.REDIS_URL || `redis://${process.env.REDIS_HOST || 'localhost'}:${process.env.REDIS_PORT || '6379'}`,
+  {
+    password: process.env.REDIS_PASSWORD,
+    maxRetriesPerRequest: null,
+    enableReadyCheck: false,
+    lazyConnect: true,
+    keyPrefix: 'docuchat:',
+  }
+);
 
 // Cache connection events
 cacheRedis.on('connect', () => {
