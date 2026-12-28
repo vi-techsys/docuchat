@@ -12,9 +12,12 @@ export interface DocumentProcessingJob {
   userId: string;
 }
 
-export const documentProcessingWorker = new Worker<DocumentProcessingJob>(
-  'document-processing',
-  async (job: Job<DocumentProcessingJob>) => {
+let documentProcessingWorker: Worker<DocumentProcessingJob> | null = null;
+
+try {
+  documentProcessingWorker = new Worker<DocumentProcessingJob>(
+    'document-processing',
+    async (job: Job<DocumentProcessingJob>) => {
     const { documentId, userId } = job.data;
     const startTime = Date.now();
 
@@ -217,9 +220,15 @@ export const documentProcessingWorker = new Worker<DocumentProcessingJob>(
     removeOnFail: { count: 50 } // Keep last 50 failed jobs
   }
 );
+} catch (error) {
+  customLogger.warn('Document processing worker not started (Redis unavailable)', {
+    error: error instanceof Error ? error.message : 'Unknown error'
+  });
+}
 
 // Handle worker events
-documentProcessingWorker.on('completed', (job: Job<DocumentProcessingJob>, result: any) => {
+if (documentProcessingWorker) {
+  documentProcessingWorker.on('completed', (job: Job<DocumentProcessingJob>, result: any) => {
   customLogger.info(`Document processing worker completed job`, {
     jobId: job.id,
     documentId: job.data.documentId,
@@ -227,31 +236,32 @@ documentProcessingWorker.on('completed', (job: Job<DocumentProcessingJob>, resul
   });
 });
 
-documentProcessingWorker.on('failed', (job: Job<DocumentProcessingJob> | undefined, err: Error) => {
-  customLogger.error(`Document processing worker failed job`, {
-    jobId: job?.id,
-    documentId: job?.data.documentId,
-    error: err.message
+  documentProcessingWorker.on('failed', (job: Job<DocumentProcessingJob> | undefined, err: Error) => {
+    customLogger.error(`Document processing worker failed job`, {
+      jobId: job?.id,
+      documentId: job?.data.documentId,
+      error: err.message
+    });
   });
-});
 
-documentProcessingWorker.on('error', (err: Error) => {
-  customLogger.error(`Document processing worker error`, {
-    error: err.message
+  documentProcessingWorker.on('error', (err: Error) => {
+    customLogger.error(`Document processing worker error`, {
+      error: err.message
+    });
   });
-});
 
-// Graceful shutdown
-process.on('SIGINT', async () => {
-  customLogger.info('Closing document processing worker...');
-  await documentProcessingWorker.close();
-  process.exit(0);
-});
+  // Graceful shutdown
+  process.on('SIGINT', async () => {
+    customLogger.info('Closing document processing worker...');
+    await documentProcessingWorker.close();
+    process.exit(0);
+  });
 
-process.on('SIGTERM', async () => {
-  customLogger.info('Closing document processing worker...');
-  await documentProcessingWorker.close();
-  process.exit(0);
-});
+  process.on('SIGTERM', async () => {
+    customLogger.info('Closing document processing worker...');
+    await documentProcessingWorker.close();
+    process.exit(0);
+  });
+}
 
 export default documentProcessingWorker;

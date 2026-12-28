@@ -21,10 +21,20 @@ const queueOptions: QueueOptions = {
 };
 
 // Create the document processing queue
-export const documentQueue = new Queue<DocumentProcessingJob>('document-processing', queueOptions);
+let documentQueue: Queue<DocumentProcessingJob>;
+
+try {
+  documentQueue = new Queue<DocumentProcessingJob>('document-processing', queueOptions);
+} catch (error) {
+  console.warn('Document queue not created (Redis unavailable)');
+  documentQueue = null as any;
+}
 
 // Function to queue a document for processing with rate limiting
 export async function queueDocumentForProcessing(documentId: string, userId: string) {
+  if (!documentQueue) {
+    throw new Error('Document processing queue unavailable (Redis not connected)');
+  }
   try {
     // Check user's current queue load for rate limiting
     const userJobs = await documentQueue.getJobs(['waiting', 'active']);
