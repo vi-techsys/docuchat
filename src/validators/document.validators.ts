@@ -18,7 +18,7 @@ export const listDocumentsSchema = z.object({
   page: z.coerce.number().int().positive().optional().default(1),
   limit: z.coerce.number().int().positive().max(100).optional().default(10),
   status: z.enum(['pending', 'processing', 'ready', 'error']).optional(),
-  search: z.string().min(1).max(255).optional(),
+  search: z.string().max(255).optional().transform((val) => (val === '' ? undefined : val)),
   sortBy: z.enum(['title', 'createdAt', 'status']).optional().default('createdAt'),
   sortOrder: z.enum(['asc', 'desc']).optional().default('desc')
 })
