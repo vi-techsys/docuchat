@@ -1,5 +1,5 @@
 import { Request, Response, NextFunction } from 'express';
-import { redisConnection } from '../queues/connection';
+import { cacheRedis } from '../lib/cache';
 import { logger as structuredLogger } from '../lib/structuredLogger';
 
 /**
@@ -89,12 +89,18 @@ async function checkRateLimit(
   const windowSeconds = Math.ceil(config.window / 1000);
 
   try {
-    // Increment counter
-    const current = await redisConnection.incr(key);
+    // Increment counter with timeout to prevent hanging
+    const current = await Promise.race([
+      cacheRedis.incr(key),
+      new Promise<never>((_, reject) => setTimeout(() => reject(new Error('Redis timeout')), 3000)),
+    ]) as number;
 
     // Set expiration on first request in window
     if (current === 1) {
-      await redisConnection.expire(key, windowSeconds);
+      await Promise.race([
+        cacheRedis.expire(key, windowSeconds),
+        new Promise<never>((_, reject) => setTimeout(() => reject(new Error('Redis timeout')), 3000)),
+      ]);
     }
 
     const remaining = Math.max(0, config.maxRequests - current);
