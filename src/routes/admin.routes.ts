@@ -397,7 +397,7 @@ router.get(
       }
 
       const state = await job.getState();
-      const logs = await job.logs(0, -1); // Get all logs
+      const logs = await job.getLog(0, -1); // Get all logs
 
       res.json({
         success: true,
@@ -415,7 +415,6 @@ router.get(
           stacktrace: job.stacktrace,
           returningValue: job.returnvalue,
           logs: logs,
-          createdAt: job.createdAt || new Date(),
           delayedUntil: job.delay ? Date.now() + job.delay : null,
           retryBackoff: job.opts.backoff,
         },
@@ -634,7 +633,7 @@ router.get(
         });
       }
 
-      const logs = await job.logs(0, -1);
+      const logs = await job.getLog(0, -1);
 
       res.json({
         success: true,

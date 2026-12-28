@@ -207,7 +207,7 @@ export const trackSuspiciousActivity = (req: Request, res: Response, next: NextF
   
   // Track document access for suspicious patterns
   if (req.params.documentId || req.params.id) {
-    const documentId = req.params.documentId || req.params.id;
+    const documentId = (req.params.documentId || req.params.id) as string;
     activity.documentIds.add(documentId);
     
     // Warning if accessing 50+ unique documents in 5 minutes

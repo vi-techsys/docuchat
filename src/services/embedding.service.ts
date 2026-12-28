@@ -14,6 +14,16 @@ function contentHash(text: string): string {
   return crypto.createHash('sha256').update(text).digest('hex');
 }
 
+function validateEmbeddingDimensions(embedding: number[], model: string): void {
+  if (embedding.length !== EMBEDDING_DIMENSIONS) {
+    throw new Error(
+      `Embedding dimension mismatch: expected ${EMBEDDING_DIMENSIONS} dimensions, got ${embedding.length} from model ${model}. ` +
+      `This may be due to a fallback to a different embedding model. ` +
+      `Ensure the embedding model produces exactly ${EMBEDDING_DIMENSIONS} dimensions.`
+    );
+  }
+}
+
 export async function generateEmbedding(
   text: string,
   userId: string = 'system',
@@ -80,6 +90,9 @@ export async function generateEmbeddingCached(
   const embedding = JSON.parse(response.content);
   const tokensUsed = response.tokensUsed.total;
   const costUsd = response.costUsd;
+
+  // Validate embedding dimensions before caching
+  validateEmbeddingDimensions(embedding, response.model);
 
   // Emit event for cost tracking
   if (userId) {
@@ -170,7 +183,10 @@ export async function generateEmbeddingsBatchCached(
 
       const response = await mcpComplete(mcpRequest);
       const embedding = JSON.parse(response.content);
-      
+
+      // Validate embedding dimensions before caching
+      validateEmbeddingDimensions(embedding, response.model);
+
       const hash = contentHash(uncached[i].text);
       await cacheSet(`embed:${hash}`, embedding, CACHE_TTL.EMBEDDING);
       results[uncached[i].index] = embedding;

@@ -150,6 +150,7 @@ model Conversation {
   documentId String
   title      String
   status     String   @default("active") // "active", "archived", "deleted"
+  summary    String?  @db.Text  // Rolling summary of conversation for memory
   lastMessageAt DateTime?
   createdAt  DateTime @default(now())
   updatedAt  DateTime @updatedAt
@@ -183,6 +184,7 @@ model Message {
   temperature   Float?   // Temperature setting for AI responses
   sources       Json?    // Source chunks with scores for assistant messages
   confidence    String?  // Confidence level: " high\, \medium\, \low\
+  status        String   @default("approved") // "pending", "approved", "rejected"
   createdAt     DateTime @default(now())
   updatedAt     DateTime @updatedAt
   deletedAt     DateTime?
@@ -192,6 +194,7 @@ model Message {
 
   @@index([conversationId])
   @@index([role])
+  @@index([status])
   @@index([createdAt])
   @@index([deletedAt])
   @@index([conversationId, role])
@@ -302,4 +305,51 @@ model AIAuditLog {
   @@index([taskType, createdAt])
   @@index([model, createdAt])
   @@map("ai_audit_logs")
+}
+
+model ReviewQueue {
+  id             String   @id @default(uuid())
+  messageId      String
+  documentId     String
+  question       String   @db.Text
+  generatedAnswer String  @db.Text
+  confidence     Float
+  sources        Json     // Array of { chunkId, score }
+  status         String   @default("PENDING") // "PENDING", "APPROVED", "EDITED", "REJECTED"
+  reviewedAt     DateTime?
+  reviewedBy     String?  // Admin user ID
+  adminNotes     String?  @db.Text
+  finalAnswer    String?  @db.Text  // Edited answer if status is EDITED
+  createdAt      DateTime @default(now())
+
+  @@index([status])
+  @@index([createdAt])
+  @@index([status, createdAt])
+  @@index([messageId])
+  @@index([documentId])
+  @@map("review_queue")
+}
+
+model AgentExecution {
+  id             String   @id @default(uuid())
+  executionId    String   @unique  // External execution ID for kill switch
+  userId         String
+  question       String   @db.Text
+  status         String   @default("running") // "running", "completed", "cancelled", "failed"
+  cancelled      Boolean  @default(false)  // Kill switch flag
+  cancelledAt    DateTime?
+  cancelledBy    String?  // Admin user ID who cancelled
+  iterations     Int      @default(0)
+  totalCostUsd   Float    @default(0)
+  terminationReason String?  // "completed", "iteration_limit", "timeout", "cost_limit", "error", "cancelled"
+  trace          Json?    // Full execution trace
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+  completedAt    DateTime?
+
+  @@index([executionId])
+  @@index([userId])
+  @@index([status])
+  @@index([cancelled])
+  @@map("agent_executions")
 }

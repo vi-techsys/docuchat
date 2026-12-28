@@ -51,7 +51,7 @@ router.put("/me", authenticate, async (req: Request, res: Response) => {
     if (!validation.success) {
       return res.status(400).json({
         success: false,
-        message: `Validation failed: ${validation.error.errors[0].message}`
+        message: `Validation failed: ${validation.error.issues[0].message}`
       })
     }
 

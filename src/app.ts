@@ -12,6 +12,7 @@ import welcomeRoutes from "./routes/welcome.route"
 import healthRoutes from "./routes/health.routes"
 import ragRoutes from "./routes/rag.routes"
 import agentRoutes from "./routes/agent.routes"
+import reviewQueueRoutes from "./routes/review-queue.routes"
 import { errorHandler } from "./middleware/errorHandler"
 import { logger, customLogger } from "./lib/logger"
 import { metricsHandler } from "./lib/metrics"
@@ -86,6 +87,10 @@ app.use("/api/v1/users", usersRoutes)
 // Admin routes
 app.use("/api/v1/admin", apiLimiter);
 app.use("/api/v1/admin", adminRoutes)
+
+// Review queue routes
+app.use("/api/v1/review-queue", apiLimiter);
+app.use("/api/v1/review-queue", reviewQueueRoutes)
 
 // Conversation and message routes
 app.use("/api/v1/conversations", apiLimiter);

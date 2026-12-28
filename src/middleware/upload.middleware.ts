@@ -39,8 +39,8 @@ export const validateUploadedFiles = (req: Request, res: Response, next: NextFun
       });
     }
 
-    const files = req.files || [req.file];
-    
+    const files = req.files ? Object.values(req.files).flat() : (req.file ? [req.file] : []);
+
     for (const file of files) {
       if (!file) continue;
 
@@ -68,10 +68,8 @@ export const validateUploadedFiles = (req: Request, res: Response, next: NextFun
     }
 
     customLogger.info(`Files uploaded successfully`, {
-      fileCount: Array.isArray(files) ? files.length : 1,
-      totalSize: Array.isArray(files) 
-        ? files.reduce((sum, file) => sum + file.size, 0)
-        : files.size
+      fileCount: files.length,
+      totalSize: files.reduce((sum, file) => sum + file.size, 0)
     });
 
     next();

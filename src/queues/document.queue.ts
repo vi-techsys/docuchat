@@ -18,13 +18,6 @@ const queueOptions: QueueOptions = {
       delay: 2000, // Initial delay: 2s, then 4s, then 8s
     },
   },
-  settings: {
-    // Rate limiting: max 10 documents per minute per user
-    maxStalledCount: 2,
-    stalledInterval: 5000,
-    lockDuration: 30000,
-    lockRenewTime: 15000,
-  },
 };
 
 // Create the document processing queue

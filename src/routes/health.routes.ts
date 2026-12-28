@@ -146,7 +146,7 @@ router.get('/detailed', async (req: Request, res: Response) => {
     };
     
     // Get cache keys count
-    const cacheKeys = await cacheRedis.dbSize();
+    const cacheKeys = await cacheRedis.dbsize();
     
     checks.redis = {
       status: 'healthy',

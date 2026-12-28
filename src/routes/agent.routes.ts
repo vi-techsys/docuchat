@@ -2,7 +2,8 @@
 import { Router } from "express"
 import type { Request, Response, NextFunction } from "express"
 import { authenticate } from "../middleware/auths"
-import { uploadLimiter } from "../middleware/rateLimit.middleware"
+import { authorize } from "../middleware/authorize"
+import { chatLimiter } from "../middleware/rateLimit.middleware"
 import { prisma } from "../lib/prisma"
 import { runAgent } from "../agents/executor"
 import { z } from 'zod'
@@ -17,7 +18,7 @@ const agentRequestSchema = z.object({
 })
 
 // POST /api/v1/agent/chat - Run agent with tools
-router.post("/chat", uploadLimiter, authenticate, async (req: Request, res: Response, next: NextFunction) => {
+router.post("/chat", chatLimiter, authenticate, async (req: Request, res: Response, next: NextFunction) => {
   if (!req.user) {
     throw new Error("User not authenticated")
   }
@@ -49,8 +50,6 @@ router.post("/chat", uploadLimiter, authenticate, async (req: Request, res: Resp
     const result = await runAgent({
       userId: req.user.sub,
       question: validatedData.question,
-      conversationHistory,
-      documentId: validatedData.documentId,
       correlationId: `agent-${Date.now()}`
     })
 
@@ -76,7 +75,7 @@ router.post("/chat", uploadLimiter, authenticate, async (req: Request, res: Resp
             conversationId: validatedData.conversationId!,
             role: 'assistant',
             content: result.answer,
-            tokenCount: result.tokensUsed.output,
+            tokenCount: 0, // Will be updated if we track tokens
             model: 'gpt-4o',
             temperature: 0.1,
           },
@@ -85,18 +84,18 @@ router.post("/chat", uploadLimiter, authenticate, async (req: Request, res: Resp
         // Log usage
         await tx.usageLog.create({
           data: {
-            userId: req.user.sub,
+            userId: req.user.sub!,
             action: 'agent_chat_sent',
             resourceId: validatedData.conversationId!,
             resourceType: 'conversation',
             cost: result.costUsd,
-            duration: result.processingTime,
+            duration: Date.now() - startTime,
             metadata: JSON.stringify({
-              toolCalls: result.toolCalls.length,
+              iterations: result.iterations,
               sources: result.sources,
               confidence: result.confidence,
-              tokensUsed: result.tokensUsed,
-              processingTime: result.processingTime
+              terminationReason: result.terminationReason,
+              costUsd: result.costUsd
             })
           }
         });
@@ -130,7 +129,6 @@ router.post("/chat", uploadLimiter, authenticate, async (req: Request, res: Resp
           toolsUsed: result.trace
             .filter((s: any) => s.tool)
             .map((s: any) => s.tool),
-          confidence: result.confidence,
           durationMs: Date.now() - startTime,
         },
       },
@@ -149,6 +147,70 @@ router.post("/chat", uploadLimiter, authenticate, async (req: Request, res: Resp
     }
     
     throw error
+  }
+})
+
+// POST /api/v1/agents/:executionId/kill - Kill switch for running agent (admin only)
+router.post("/:executionId/kill", authenticate, authorize(['admin']), async (req: Request, res: Response) => {
+  if (!req.user) {
+    throw new Error("User not authenticated")
+  }
+
+  try {
+    const { executionId } = req.params
+
+    // Find the agent execution
+    const agentExecution = await prisma.agentExecution.findUnique({
+      where: { executionId }
+    })
+
+    if (!agentExecution) {
+      return res.status(404).json({
+        success: false,
+        error: {
+          code: "NOT_FOUND",
+          message: "Agent execution not found"
+        }
+      })
+    }
+
+    // Check if already completed or cancelled
+    if (agentExecution.status !== 'running') {
+      return res.status(400).json({
+        success: false,
+        error: {
+          code: "INVALID_STATE",
+          message: `Agent execution is ${agentExecution.status} and cannot be cancelled`
+        }
+      })
+    }
+
+    // Set cancellation flag
+    await prisma.agentExecution.update({
+      where: { executionId },
+      data: {
+        cancelled: true,
+        cancelledAt: new Date(),
+        cancelledBy: req.user.sub
+      }
+    })
+
+    res.status(200).json({
+      success: true,
+      message: "Agent execution marked for cancellation",
+      data: {
+        executionId,
+        status: "cancelling"
+      }
+    })
+  } catch (error: any) {
+    res.status(500).json({
+      success: false,
+      error: {
+        code: "INTERNAL_ERROR",
+        message: "Failed to cancel agent execution"
+      }
+    })
   }
 })
 

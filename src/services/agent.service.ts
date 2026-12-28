@@ -136,20 +136,33 @@ export async function runAgent(request: AgentRequest): Promise<AgentResponse> {
 
       finalAnswer = finalResponse.content;
 
-      // Extract sources from search results
-      const searchResult = toolResults.find((tr: any) => tr.name === 'search_documents');
-      if (searchResult?.result?.results) {
-        const sourceDocs = searchResult.result.results
+      // Extract sources from search results (both document and internet search)
+      const docSearchResult = toolResults.find((tr: any) => tr.name === 'search_documents');
+      const webSearchResult = toolResults.find((tr: any) => tr.name === 'internet_search');
+      
+      // Extract document sources
+      if (docSearchResult?.result?.results) {
+        const sourceDocs = docSearchResult.result.results
           .map((r: any) => r.document as string)
           .filter((s: string) => typeof s === 'string') as string[];
         sources = [...new Set(sourceDocs)];
       }
+      
+      // Extract web search sources (URLs)
+      if (webSearchResult?.result?.results) {
+        const webSources = webSearchResult.result.results
+          .map((r: any) => r.url as string)
+          .filter((s: string) => typeof s === 'string') as string[];
+        sources = [...new Set([...sources, ...webSources])];
+      }
 
       // Determine confidence based on search results
-      if (searchResult?.result?.totalResults && searchResult.result.totalResults > 0) {
-        const firstResult = searchResult.result.results[0];
+      if (docSearchResult?.result?.totalResults && docSearchResult.result.totalResults > 0) {
+        const firstResult = docSearchResult.result.results[0];
         confidence = firstResult.score > 0.8 ? 'high' : 
                    firstResult.score > 0.5 ? 'medium' : 'low';
+      } else if (webSearchResult?.result?.totalResults && webSearchResult.result.totalResults > 0) {
+        confidence = 'medium'; // Web search results give medium confidence
       } else {
         confidence = 'low';
       }

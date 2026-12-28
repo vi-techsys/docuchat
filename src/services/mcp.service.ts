@@ -79,12 +79,14 @@ const MODEL_ROUTING: Record<TaskType, string> = {
 };
 
 // Fallback chains for each model
+// Note: Embedding models have no fallbacks to prevent dimension mismatch
+// text-embedding-3-small produces 1536 dimensions, text-embedding-3-large produces 3072 dimensions
 const FALLBACK_CHAINS: Record<string, string[]> = {
   'gpt-4o': ['gpt-4o', 'gpt-4o-mini'],
   'gpt-4o-mini': ['gpt-4o-mini', 'gpt-4o'],
   'gpt-3.5-turbo': ['gpt-3.5-turbo', 'gpt-4o-mini'],
-  'text-embedding-3-small': ['text-embedding-3-small', 'text-embedding-3-large'],
-  'text-embedding-3-large': ['text-embedding-3-large', 'text-embedding-3-small'],
+  'text-embedding-3-small': ['text-embedding-3-small'], // No fallback - dimension mismatch risk
+  'text-embedding-3-large': ['text-embedding-3-large'], // No fallback - dimension mismatch risk
 };
 
 // Budget limits per user tier (USD per day)

@@ -129,7 +129,7 @@ export async function getDocumentChatHistory(
   }
   
   // Get messages with pagination
-  const messages = await prisma.message.findMany({
+  const rawMessages = await prisma.message.findMany({
     where: whereClause,
     orderBy: { createdAt: 'asc' },
     take: limit,
@@ -142,7 +142,17 @@ export async function getDocumentChatHistory(
       createdAt: true
     }
   })
-  
+
+  // Transform messages to match expected type
+  const messages = rawMessages.map(msg => ({
+    id: msg.id,
+    role: msg.role,
+    content: msg.content,
+    sources: msg.sources as { chunkId: string; score: number }[] | undefined,
+    confidence: msg.confidence as string | undefined,
+    createdAt: msg.createdAt
+  }))
+
   // Determine if there are more messages
   const hasMore = messages.length === limit
   const nextCursor = hasMore ? messages[messages.length - 1].id : null

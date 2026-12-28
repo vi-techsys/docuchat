@@ -198,7 +198,7 @@ export async function sendMessage(data: {
         take: 10,
         select: { role: true, content: true },
       });
-      const conversationHistory = history.reverse();
+      const conversationHistory = history.reverse() as Array<{ role: 'user' | 'assistant'; content: string }>;
 
       customLogger.info('Conversation history loaded', {
         correlationId,
@@ -246,6 +246,16 @@ export async function sendMessage(data: {
         processingTime: ragResponse.processingTime
       });
 
+      // 6.5. Calculate confidence score
+      const confidenceScore = determineConfidenceScore(context);
+      const confidenceLevel = getConfidenceLevel(confidenceScore);
+
+      customLogger.info('Confidence calculated', {
+        correlationId,
+        confidenceScore,
+        confidenceLevel
+      });
+
       // 7. Save assistant message with metadata
       const assistantMessage = await tx.message.create({
         data: {
@@ -255,6 +265,7 @@ export async function sendMessage(data: {
           tokenCount: ragResponse.tokensUsed.total,
           model: ragResponse.model,
           temperature: 0.1, // Default temperature for RAG
+          confidence: confidenceLevel,
         },
       });
 
@@ -279,7 +290,9 @@ export async function sendMessage(data: {
             searchResults: searchResults.length,
             citations: ragResponse.citations.length,
             processingTime: ragResponse.processingTime,
-            costUsd: ragResponse.costUsd
+            costUsd: ragResponse.costUsd,
+            confidenceScore,
+            confidenceLevel
           })
         }
       });
@@ -317,9 +330,13 @@ export async function sendMessage(data: {
             tokens: ragResponse.tokensUsed,
             cost: ragResponse.costUsd,
             processingTime: ragResponse.processingTime
-          }
+          },
+          confidence: confidenceLevel,
+          confidenceScore
         },
       };
+    }, {
+      timeout: 30000 // 30 seconds to accommodate RAG pipeline
     });
 
   } catch (error) {
@@ -353,4 +370,45 @@ export async function sendMessage(data: {
 
     throw error;
   }
+}
+
+function determineConfidenceScore(context: any): number {
+  // Calculate a numeric confidence score based on context quality
+  if (context.chunks.length === 0) {
+    return 0.0;
+  }
+
+  const topScore = context.chunks[0].score || 0;
+  const chunkCount = context.chunks.length;
+
+  // Base score from top chunk (already normalized 0-1)
+  let score = topScore;
+
+  // Boost score based on number of relevant chunks
+  // More chunks = more comprehensive context = higher confidence
+  if (chunkCount >= 5) {
+    score = Math.min(score + 0.25, 1.0); // Strong boost for 5+ chunks
+  } else if (chunkCount >= 3) {
+    score = Math.min(score + 0.15, 1.0); // Good boost for 3-4 chunks
+  } else if (chunkCount >= 1) {
+    score = Math.min(score + 0.10, 1.0); // Moderate boost for 1-2 chunks
+  }
+
+  // Additional boost if top score is decent (>= 0.35)
+  // Semantic search often yields 0.3-0.5 for relevant content
+  if (topScore >= 0.35) {
+    score = Math.min(score + 0.10, 1.0);
+  }
+
+  return Math.max(0, Math.min(1, score));
+}
+
+function getConfidenceLevel(score: number): 'high' | 'medium' | 'low' {
+  if (score >= 0.6) {
+    return 'high';
+  }
+  if (score >= 0.4) {
+    return 'medium';
+  }
+  return 'low';
 }

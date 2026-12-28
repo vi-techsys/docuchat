@@ -104,6 +104,7 @@ export function checkWebhookIdempotency() {
         data: {
           eventId,
           eventType: extractEventType(req.body),
+          source: 'webhook',
           payload: req.body,
           processed: false,
         }

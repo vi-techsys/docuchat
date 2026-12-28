@@ -176,7 +176,6 @@ export const documentProcessingWorker = new Worker<DocumentProcessingJob>(
 
       customLogger.info(`Document processing completed successfully`, {
         jobId: job.id,
-        documentId,
         ...result
       });
 
@@ -197,9 +196,8 @@ export const documentProcessingWorker = new Worker<DocumentProcessingJob>(
       if (job.attemptsMade >= (job.opts.attempts || 3) - 1) {
         await prisma.document.update({
           where: { id: documentId },
-          data: { 
-            status: 'failed',
-            error: errorMessage
+          data: {
+            status: 'failed'
           }
         }).catch(err => {
           customLogger.error(`Failed to update document error status`, {
@@ -216,14 +214,7 @@ export const documentProcessingWorker = new Worker<DocumentProcessingJob>(
     connection: redisConnection,
     concurrency: 3, // Process up to 3 documents simultaneously
     removeOnComplete: { count: 100 }, // Keep last 100 completed jobs
-    removeOnFail: { count: 50 }, // Keep last 50 failed jobs
-    defaultJobOptions: {
-      attempts: 3, // Retry up to 3 times
-      backoff: {
-        type: 'exponential',
-        delay: 2000 // Start with 2s, then 4s, then 8s
-      }
-    }
+    removeOnFail: { count: 50 } // Keep last 50 failed jobs
   }
 );
 

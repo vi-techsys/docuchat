@@ -2,7 +2,7 @@
 import { Router } from "express"
 import type { Request, Response } from "express"
 import { authenticate } from "../middleware/auths"
-import { uploadLimiter } from "../middleware/rateLimit.middleware"
+import { sanitizeInput } from "../middleware/security.middleware"
 import { prisma } from "../lib/prisma"
 import { 
   createConversation, 
@@ -22,8 +22,8 @@ import {
 
 const router = Router()
 
-// Apply rate limiting to all conversation routes
-router.use(uploadLimiter)
+// Apply input sanitization to all conversation routes
+router.use(sanitizeInput)
 
 // POST /api/v1/conversations - Create a new conversation
 router.post("/", authenticate, async (req: Request, res: Response) => {
@@ -94,7 +94,7 @@ router.get("/:id", authenticate, async (req: Request, res: Response) => {
   }
 
   try {
-    const { id } = conversationIdSchema.parse((req as any).sanitizedParams || req.params)
+    const { id } = conversationIdSchema.parse({ id: (req as any).sanitizedParams?.id ?? req.params.id })
     const conversation = await getConversation(id, req.user.sub)
 
     if (!conversation) {
@@ -133,7 +133,7 @@ router.put("/:id", authenticate, async (req: Request, res: Response) => {
   }
 
   try {
-    const { id } = conversationIdSchema.parse((req as any).sanitizedParams || req.params)
+    const { id } = conversationIdSchema.parse({ id: (req as any).sanitizedParams?.id ?? req.params.id })
     const validatedData = updateConversationSchema.parse(req.body)
     
     const conversation = await updateConversation(id, req.user.sub, validatedData)
@@ -164,7 +164,7 @@ router.delete("/:id", authenticate, async (req: Request, res: Response) => {
   }
 
   try {
-    const { id } = conversationIdSchema.parse((req as any).sanitizedParams || req.params)
+    const { id } = conversationIdSchema.parse({ id: (req as any).sanitizedParams?.id ?? req.params.id })
     await deleteConversation(id, req.user.sub)
 
     res.json({
@@ -193,7 +193,7 @@ router.post("/:id/messages", authenticate, async (req: Request, res: Response) =
   }
 
   try {
-    const { id } = conversationIdSchema.parse((req as any).sanitizedParams || req.params)
+    const { id } = conversationIdSchema.parse({ id: (req as any).sanitizedParams?.id ?? req.params.id })
     const { message } = sendMessageSchema.parse(req.body)
     
     // Get conversation to extract documentId
@@ -228,7 +228,7 @@ router.post("/:id/messages", authenticate, async (req: Request, res: Response) =
         }
       })
     }
-    
+
     if (error.message === 'Conversation not found') {
       return res.status(404).json({
         success: false,

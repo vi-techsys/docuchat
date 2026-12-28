@@ -98,6 +98,7 @@ The server will start on `http://localhost:5000`
 - **Conversation History**: Full context from message history
 - **Source Citation**: References to source documents
 - **Quality Evaluation**: Automated testing frameworks
+- **Human Review Queue**: Low-confidence answers routed to admin review queue
 
 ## API Endpoints
 
@@ -721,6 +722,195 @@ Get all chunks for a document (requires authentication).
 **Error Responses:**
 - `401` - User not authenticated
 - `404` - Document not found
+
+---
+
+### 7. Review Queue Routes
+
+#### POST `/api/v1/review-queue`
+Add a low-confidence answer to the human review queue (internal endpoint, called by chat service).
+
+**Request:**
+- Method: `POST`
+- URL: `/api/v1/review-queue`
+- Headers:
+  - `Content-Type: application/json`
+  - `Authorization: Bearer <jwt-token>`
+- Body:
+```json
+{
+  "messageId": "msg_xyz456",
+  "documentId": "doc_xyz789",
+  "question": "What was the Q3 margin?",
+  "generatedAnswer": "The gross margin was approximately 42%...",
+  "confidence": 0.45,
+  "sources": [
+    {
+      "chunkId": "chunk_012",
+      "score": 0.52
+    }
+  ]
+}
+```
+
+**Response (201):**
+```json
+{
+  "status": 201,
+  "message": "Answer queued for human review",
+  "data": {
+    "reviewId": "rev_001",
+    "messageId": "msg_xyz456",
+    "status": "PENDING",
+    "createdAt": "2026-05-05T14:00:00.000Z"
+  }
+}
+```
+
+**Error Responses:**
+- `400` - Missing required fields
+- `401` - User not authenticated
+
+#### GET `/api/v1/review-queue`
+List all reviews in the queue (admin only).
+
+**Request:**
+- Method: `GET`
+- URL: `/api/v1/review-queue`
+- Headers:
+  - `Authorization: Bearer <admin-jwt-token>`
+- Query Parameters (optional):
+  - `status`: Filter by status (`PENDING`, `APPROVED`, `EDITED`, `REJECTED`)
+  - `limit`: Number of items per page (default: 50)
+  - `offset`: Offset for pagination (default: 0)
+
+**Response (200):**
+```json
+{
+  "success": true,
+  "data": [
+    {
+      "id": "rev_001",
+      "messageId": "msg_xyz456",
+      "documentId": "doc_xyz789",
+      "question": "What was the Q3 margin?",
+      "generatedAnswer": "The gross margin was approximately 42%...",
+      "confidence": 0.45,
+      "sources": [
+        {
+          "chunkId": "chunk_012",
+          "score": 0.52
+        }
+      ],
+      "status": "PENDING",
+      "reviewedAt": null,
+      "reviewedBy": null,
+      "adminNotes": null,
+      "finalAnswer": null,
+      "createdAt": "2026-05-05T14:00:00.000Z"
+    }
+  ],
+  "meta": {
+    "total": 10,
+    "limit": 50,
+    "offset": 0
+  }
+}
+```
+
+**Error Responses:**
+- `401` - User not authenticated or not admin
+- `403` - Insufficient permissions
+
+#### GET `/api/v1/review-queue/:id`
+Get a specific review by ID (admin only).
+
+**Request:**
+- Method: `GET`
+- URL: `/api/v1/review-queue/:id`
+- Headers:
+  - `Authorization: Bearer <admin-jwt-token>`
+
+**Response (200):**
+```json
+{
+  "success": true,
+  "data": {
+    "id": "rev_001",
+    "messageId": "msg_xyz456",
+    "documentId": "doc_xyz789",
+    "question": "What was the Q3 margin?",
+    "generatedAnswer": "The gross margin was approximately 42%...",
+    "confidence": 0.45,
+    "sources": [
+      {
+        "chunkId": "chunk_012",
+        "score": 0.52
+      }
+    ],
+    "status": "PENDING",
+    "reviewedAt": null,
+    "reviewedBy": null,
+    "adminNotes": null,
+    "finalAnswer": null,
+    "createdAt": "2026-05-05T14:00:00.000Z"
+  }
+}
+```
+
+**Error Responses:**
+- `401` - User not authenticated or not admin
+- `403` - Insufficient permissions
+- `404` - Review not found
+
+#### PUT `/api/v1/review-queue/:id`
+Update a review (approve, edit, or reject) (admin only).
+
+**Request:**
+- Method: `PUT`
+- URL: `/api/v1/review-queue/:id`
+- Headers:
+  - `Content-Type: application/json`
+  - `Authorization: Bearer <admin-jwt-token>`
+- Body:
+```json
+{
+  "status": "APPROVED",
+  "adminNotes": "Answer is accurate",
+  "finalAnswer": null
+}
+```
+
+Or for editing:
+```json
+{
+  "status": "EDITED",
+  "adminNotes": "Corrected the margin percentage",
+  "finalAnswer": "The gross margin was approximately 45%..."
+}
+```
+
+Or for rejecting:
+```json
+{
+  "status": "REJECTED",
+  "adminNotes": "Insufficient context to answer accurately"
+}
+```
+
+**Response (200):**
+```json
+{
+  "success": true,
+  "message": "Review updated successfully"
+}
+```
+
+**Error Responses:**
+- `401` - User not authenticated or not admin
+- `403` - Insufficient permissions
+- `404` - Review not found
+- `400` - Invalid state (review already processed)
 
 ---
 
@@ -1363,6 +1553,9 @@ UPLOAD_DIR=uploads
 # Monitoring
 METRICS_ENABLED=true
 LOG_LEVEL=info
+
+# Review Queue
+REVIEW_QUEUE_CONFIDENCE_THRESHOLD=0.6
 ```
 
 ## 📝 API Response Format

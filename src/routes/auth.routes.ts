@@ -178,8 +178,9 @@ router.post("/register-admin", async (req: Request, res: Response) => {
 
     // Create admin user
     const user = await prisma.user.create({
-      data: { 
-        email, 
+      data: {
+        email,
+        name: 'Admin',
         passwordHash: await (await import('bcryptjs')).hash(password, 12),
         role: 'admin',
         tier: 'enterprise'
