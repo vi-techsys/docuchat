@@ -5,9 +5,15 @@ export const redisConnection = new IORedis(
   process.env.REDIS_URL || `redis://${process.env.REDIS_HOST || 'localhost'}:${process.env.REDIS_PORT || '6379'}`,
   {
     password: process.env.REDIS_PASSWORD,
-    maxRetriesPerRequest: null,
+    maxRetriesPerRequest: 1,
     enableReadyCheck: false,
     lazyConnect: true,
+    connectTimeout: 5000,
+    commandTimeout: 5000,
+    retryStrategy: (times) => {
+      if (times > 3) return null;
+      return Math.min(times * 200, 2000);
+    },
   }
 );
 
